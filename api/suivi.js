@@ -3,6 +3,7 @@
 // Pièces : GET ?action=matin|relances_clients ; POST piece_ajouter|piece_demandee|piece_relancee|piece_recue|piece_modifier|piece_retirer
 // |piece_destinataire|reglage_robot (lot 2 : écran « Relances clients », sql/suivi-10.sql)
 // |piece_details|piece_appel (lot 3 : fiche de rappel de la DIA, sql/suivi-11.sql)
+// GET ?action=communes ; POST commune_enregistrer|commune_retirer (lot 4 : communes particulières, sql/suivi-12.sql)
 // GET  /api/suivi?action=etat|liste|dossier&id=…|collaborateurs|releves_repris|a_rattacher|propositions|propositions_reprises|arbitrages|arbitrages_repris
 // POST /api/suivi  { action: creer|modifier|etape|delai_reporter|importer_collaborateurs|note|rappel|rappel_fait|rappel_reporter|echeance|echeance_faite|echeance_retirer|deposer|supprimer|releves|mail_rattacher|mail_ignorer|propositions|proposition_ecarter|proposition_fusionner|arbitrages|arbitrage_repondre|arbitrage_appliquer, … }
 // Accès : en-tête x-suivi-code comparé à la variable SUIVI_CODE_ADMIN (JFD seul).
@@ -112,6 +113,9 @@ async function matin(sql, jour) {
     ORDER BY d.signature_prevue NULLS LAST, d.intitule, p.id`;
   const ouvre = cal.estOuvre(jour);
   const envois = [], taches = [], enAttente = [];
+  // Communes particulières (lot 4) : consultées avant toute relance d'urbanisme ; absentes si suivi-12.sql n'a pas été exécuté
+  let communes = {};
+  try { for (const c of await sql`SELECT * FROM suivi_commune`) communes[c.cle] = c; } catch (e) { communes = {}; }
   for (const l of lignes.map(versChaines)) {
     const dossier = { id: l.dossier_id, intitule: l.intitule, numero: l.numero, signature_prevue: l.signature_prevue, signature_le: l.signature_le };
     const s = P.situation(l, dossier, jour, cal.estOuvre), n = P.nature(l.nature);
@@ -121,6 +125,8 @@ async function matin(sql, jour) {
       signature_prevue: l.signature_prevue, collaborateurs: collab, prochaine: s.prochaine || null, mode: s.mode };
     // DIA : fin du délai de deux mois, et alerte si la signature prévue tombe avant (lot 3)
     if (n.id === 'dia') {
+      const cm = (l.details || {}).commune ? communes[P.cleCommune(l.details.commune)] : null;
+      if (cm && cm.titulaire_dpu) base.titulaire = cm.titulaire_dpu + (cm.titulaire_contact ? ' — ' + cm.titulaire_contact : '');
       base.fin_delai = P.finDelaiDIA((l.details || {}).recue_mairie_le);
       base.alerte_signature = !!(base.fin_delai && l.signature_prevue && l.signature_prevue <= base.fin_delai);
     }
@@ -128,7 +134,12 @@ async function matin(sql, jour) {
       // pièce attendue, jamais demandée : la demande revient toujours au collaborateur (pièces payantes, état hypothécaire…)
       taches.push({ ...base, tache: 'demander', texte: 'Demander : ' + base.piece + (l.aupres ? ' (' + l.aupres + ')' : '') });
     } else if (s.etat === 'a_relancer') {
-      if (s.mode === 'auto') envois.push({ ...base, message: P.texteRelance(l, dossier) });
+      const commune = (l.details || {}).commune ? communes[P.cleCommune(l.details.commune)] : null;
+      const consigne = n.commune ? P.consigneUrbanisme(commune) : null;
+      if (n.commune && commune && (commune.urba_en_ligne || commune.sans_cu)) {
+        // pas de courriel : la relance revient au collaborateur, avec la consigne de la commune
+        taches.push({ ...base, tache: 'relance', commune: commune.nom, consigne, texte: 'Relancer (commune particulière : ' + commune.nom + ') : ' + base.piece });
+      } else if (s.mode === 'auto') envois.push({ ...base, consigne, message: P.texteRelance(l, dossier) });
       else if (s.mode === 'client') taches.push({ ...base, tache: 'relance_client', texte: 'Relancer le client : ' + base.piece + ' — message préparé à valider' });
       else if (s.mode === 'telephone') taches.push({ ...base, tache: 'telephone', texte: 'Appeler pour relancer : ' + base.piece + (l.aupres ? ' (' + l.aupres + ')' : '') });
       else taches.push({ ...base, tache: 'relance', texte: 'Relancer : ' + base.piece + (l.aupres ? ' (' + l.aupres + ')' : '') });
@@ -248,6 +259,15 @@ async function traiter(req, res) {
     let pieces = null;
     try { pieces = (await sql`SELECT * FROM suivi_piece WHERE dossier_id = ${id} ORDER BY recue_le NULLS FIRST, id`).map(versChaines); }
     catch (e) { pieces = null; } // suivi-9.sql pas encore exécuté
+    if (pieces) {
+      const cles = [...new Set(pieces.map(p => (p.details || {}).commune).filter(Boolean).map(P.cleCommune))];
+      if (cles.length) {
+        let cs = [];
+        try { cs = await sql`SELECT * FROM suivi_commune WHERE cle = ANY(${cles})`; } catch (e) { cs = []; }
+        const par = {}; cs.forEach(c => { par[c.cle] = c; });
+        pieces.forEach(p => { const c = (p.details || {}).commune && par[P.cleCommune(p.details.commune)]; if (c) p.commune_particuliere = c; });
+      }
+    }
     return res.json({ dossier: { ...versChaines(d), nom_outlook: nomOutlook(d) }, evenements: evenements.map(versChaines), rappels: rappels.map(versChaines), echeances: echeances.map(versChaines), pieces });
   }
   // Liste du matin (ronde de nuit) : ce que la ronde ferait aujourd'hui, pièce par pièce
@@ -259,6 +279,10 @@ async function traiter(req, res) {
   if (req.method === 'GET' && action === 'relances_clients') {
     try { return res.json(await relancesClients(sql, jour)); }
     catch (e) { if (/suivi_piece|suivi_reglage|destinataire/.test(String(e && e.message))) return erreur(res, 503, 'Tables absentes : exécutez sql/suivi-9.sql puis sql/suivi-10.sql dans Neon.'); throw e; }
+  }
+  if (req.method === 'GET' && action === 'communes') {
+    try { return res.json({ communes: await sql`SELECT * FROM suivi_commune ORDER BY nom` }); }
+    catch (e) { if (/suivi_commune/.test(String(e && e.message))) return erreur(res, 503, 'Table absente : exécutez sql/suivi-12.sql dans Neon.'); throw e; }
   }
   if (req.method === 'GET' && action === 'collaborateurs') {
     const liste = await sql`SELECT adresse, nom, prenom, site, importe_le FROM suivi_collaborateur ORDER BY nom, prenom`;
@@ -545,6 +569,30 @@ async function traiter(req, res) {
     if (!cr) return erreur(res, 400, 'Notez en une ligne ce qui a été dit (même « pas de réponse »).');
     await sql`UPDATE suivi_piece SET derniere_relance = ${jour}, nb_relances = nb_relances + 1 WHERE id = ${pid}`;
     await evenement(sql, p.dossier_id, 'piece', 'Appel de relance n° ' + ((p.nb_relances || 0) + 1) + ' le ' + fr(jour) + ' : ' + nom + ' — ' + cr, jour);
+    return res.json({ ok: true });
+  }
+  // Lot 4 : communes particulières, remplies au fil de l'eau
+  if (action === 'commune_enregistrer') {
+    const nom = texte(b.nom, 120);
+    if (!nom) return erreur(res, 400, 'Indiquez le nom de la commune.');
+    const cp = texte(b.code_postal, 10);
+    if (cp && !/^\d{5}$/.test(cp)) return erreur(res, 400, 'Code postal sur cinq chiffres.');
+    const cle = P.cleCommune(nom), lien = v => { const x = texte(v, 400); return x && /^https?:\/\//i.test(x) ? x : null; };
+    if (b.urba_lien && !lien(b.urba_lien)) return erreur(res, 400, 'Le lien du service en ligne doit commencer par https://');
+    if (b.nru_lien && !lien(b.nru_lien)) return erreur(res, 400, 'Le lien des notes de renseignements doit commencer par https://');
+    const c = { nom, cp, en_ligne: !!b.urba_en_ligne, urba_lien: lien(b.urba_lien), sans_cu: !!b.sans_cu, nru_lien: lien(b.nru_lien),
+      titulaire: texte(b.titulaire_dpu, 200), contact: texte(b.titulaire_contact, 300), remarque: texte(b.remarque, 600), par: texte(b.signale_par, 120) };
+    if (!c.en_ligne && !c.sans_cu && !c.titulaire && !c.remarque) return erreur(res, 400, 'Rien de particulier n’est indiqué pour cette commune.');
+    const [x] = await sql`INSERT INTO suivi_commune (cle, nom, code_postal, urba_en_ligne, urba_lien, sans_cu, nru_lien, titulaire_dpu, titulaire_contact, remarque, signale_par)
+      VALUES (${cle}, ${c.nom}, ${c.cp}, ${c.en_ligne}, ${c.urba_lien}, ${c.sans_cu}, ${c.nru_lien}, ${c.titulaire}, ${c.contact}, ${c.remarque}, ${c.par})
+      ON CONFLICT (cle) DO UPDATE SET nom = EXCLUDED.nom, code_postal = EXCLUDED.code_postal, urba_en_ligne = EXCLUDED.urba_en_ligne, urba_lien = EXCLUDED.urba_lien,
+        sans_cu = EXCLUDED.sans_cu, nru_lien = EXCLUDED.nru_lien, titulaire_dpu = EXCLUDED.titulaire_dpu, titulaire_contact = EXCLUDED.titulaire_contact,
+        remarque = EXCLUDED.remarque, signale_par = COALESCE(EXCLUDED.signale_par, suivi_commune.signale_par), maj_le = now()
+      RETURNING *`;
+    return res.json({ commune: x });
+  }
+  if (action === 'commune_retirer') {
+    await sql`DELETE FROM suivi_commune WHERE cle = ${String(b.cle || '')}`;
     return res.json({ ok: true });
   }
   if (action === 'reglage_robot') {
