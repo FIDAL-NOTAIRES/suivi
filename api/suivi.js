@@ -1,4 +1,6 @@
-// SUIVI — fonction serveur unique (lot 1, bloc « Étude », lot « pont 1 » : reprise des relevés de mails déposés dans le Drive).
+// SUIVI — fonction serveur unique (lot 1, bloc « Étude », lot « pont 1 » : reprise des relevés de mails déposés dans le Drive ;
+// 20/12/2026 : pièces attendues et liste du matin, bloc B de la ronde de nuit — voir pieces.js et sql/suivi-9.sql).
+// Pièces : GET ?action=matin ; POST piece_ajouter|piece_demandee|piece_relancee|piece_recue|piece_modifier|piece_retirer
 // GET  /api/suivi?action=etat|liste|dossier&id=…|collaborateurs|releves_repris|a_rattacher|propositions|propositions_reprises|arbitrages|arbitrages_repris
 // POST /api/suivi  { action: creer|modifier|etape|delai_reporter|importer_collaborateurs|note|rappel|rappel_fait|rappel_reporter|echeance|echeance_faite|echeance_retirer|deposer|supprimer|releves|mail_rattacher|mail_ignorer|propositions|proposition_ecarter|proposition_fusionner|arbitrages|arbitrage_repondre|arbitrage_appliquer, … }
 // Accès : en-tête x-suivi-code comparé à la variable SUIVI_CODE_ADMIN (JFD seul).
@@ -11,6 +13,7 @@ const types = require('../types.js');
 const pont = require('../releves.js');
 const props = require('../propositions.js');
 const arb = require('../arbitrages.js');
+const P = require('../pieces.js');
 
 let sqlInjecte = null; // pour les essais
 function db() {
@@ -95,10 +98,51 @@ async function liste(sql, jour) {
 }
 
 // Les dates renvoyées par la base deviennent des chaînes AAAA-MM-JJ
+// Liste du matin (bloc B, 20/12/2026) : ce que la ronde de nuit prépare pour 7 h 30.
+// Une ligne par pièce en souffrance, rangée par collaborateur (bloc « Étude » : adresses qui reçoivent les relances,
+// à défaut les collaborateurs du dossier) ; la synthèse du notaire reprend tout.
+async function matin(sql, jour) {
+  const lignes = await sql`
+    SELECT p.*, d.intitule, d.numero, d.partie1, d.partie2, d.signature_prevue, d.signature_le, d.etude, d.etude_relances, d.etape
+    FROM suivi_piece p JOIN suivi_dossier d ON d.id = p.dossier_id
+    WHERE p.recue_le IS NULL AND d.signature_le IS NULL AND d.etape NOT IN ('abandonne', 'clos')
+      AND (d.classe_le IS NULL OR d.classe_le > ${jour})
+    ORDER BY d.signature_prevue NULLS LAST, d.intitule, p.id`;
+  const ouvre = cal.estOuvre(jour);
+  const envois = [], taches = [], enAttente = [];
+  for (const l of lignes.map(versChaines)) {
+    const dossier = { id: l.dossier_id, intitule: l.intitule, numero: l.numero, signature_prevue: l.signature_prevue, signature_le: l.signature_le };
+    const s = P.situation(l, dossier, jour, cal.estOuvre), n = P.nature(l.nature);
+    const collab = (l.etude_relances && l.etude_relances.length ? l.etude_relances : (l.etude || []).filter(a => !types.estPartagee(a)));
+    const base = { piece_id: l.id, dossier_id: l.dossier_id, intitule: l.intitule, numero: l.numero, nature: n.id, piece: l.libelle || n.nom,
+      aupres: l.aupres, demandee_le: l.demandee_le, nb_relances: l.nb_relances, derniere_relance: l.derniere_relance,
+      signature_prevue: l.signature_prevue, collaborateurs: collab, prochaine: s.prochaine || null, mode: s.mode };
+    if (s.etat === 'a_demander') {
+      // pièce attendue, jamais demandée : la demande revient toujours au collaborateur (pièces payantes, état hypothécaire…)
+      taches.push({ ...base, tache: 'demander', texte: 'Demander : ' + base.piece + (l.aupres ? ' (' + l.aupres + ')' : '') });
+    } else if (s.etat === 'a_relancer') {
+      if (s.mode === 'auto') envois.push({ ...base, message: P.texteRelance(l, dossier) });
+      else if (s.mode === 'client') taches.push({ ...base, tache: 'relance_client', texte: 'Relancer le client : ' + base.piece + ' — message préparé à valider' });
+      else if (s.mode === 'telephone') taches.push({ ...base, tache: 'telephone', texte: 'Appeler pour relancer : ' + base.piece + (l.aupres ? ' (' + l.aupres + ')' : '') });
+      else taches.push({ ...base, tache: 'relance', texte: 'Relancer : ' + base.piece + (l.aupres ? ' (' + l.aupres + ')' : '') });
+    } else if (s.etat === 'attente') enAttente.push(base);
+  }
+  // rangement par collaborateur
+  const parCollab = {};
+  for (const t of taches) {
+    const qui = t.collaborateurs.length ? t.collaborateurs : ['(aucun collaborateur désigné)'];
+    for (const a of qui) (parCollab[a] = parCollab[a] || []).push(t);
+  }
+  return { aujourdhui: jour, jour_ouvre: ouvre, envois, taches, par_collaborateur: parCollab, en_attente: enAttente,
+    boite_automate: false,   // pas encore créée (Septeo) : rien ne part seul ; les envois sont présentés pour mémoire
+    rythme: { delai: P.DELAI, delai_proche: P.DELAI_PROCHE, seuil_proche: P.SEUIL_PROCHE } };
+}
+
 function versChaines(o) {
   const x = { ...o };
   for (const k of ['signature_prevue', 'signature_le', 'classe_le', 'echeance', 'fait_le', 'faite_le', 'date_evt', 'dernier_evt',
-    'date_ouverture', 'date_deces', 'prochaine_echeance', 'date_limite']) {
+    'date_ouverture', 'date_deces', 'prochaine_echeance', 'date_limite',
+    'demandee_le', 'derniere_relance', 'recue_le']) {
     if (x[k] instanceof Date) x[k] = x[k].toISOString().slice(0, 10);
   }
   return x;
@@ -164,7 +208,15 @@ async function traiter(req, res) {
     const evenements = await sql`SELECT * FROM suivi_evenement WHERE dossier_id = ${id} ORDER BY date_evt DESC, id DESC`;
     const rappels = await sql`SELECT * FROM suivi_rappel WHERE dossier_id = ${id} ORDER BY fait_le NULLS FIRST, echeance, id`;
     const echeances = await sql`SELECT * FROM suivi_echeance WHERE dossier_id = ${id} ORDER BY faite_le NULLS FIRST, echeance, id`;
-    return res.json({ dossier: { ...versChaines(d), nom_outlook: nomOutlook(d) }, evenements: evenements.map(versChaines), rappels: rappels.map(versChaines), echeances: echeances.map(versChaines) });
+    let pieces = null;
+    try { pieces = (await sql`SELECT * FROM suivi_piece WHERE dossier_id = ${id} ORDER BY recue_le NULLS FIRST, id`).map(versChaines); }
+    catch (e) { pieces = null; } // suivi-9.sql pas encore exécuté
+    return res.json({ dossier: { ...versChaines(d), nom_outlook: nomOutlook(d) }, evenements: evenements.map(versChaines), rappels: rappels.map(versChaines), echeances: echeances.map(versChaines), pieces });
+  }
+  // Liste du matin (ronde de nuit) : ce que la ronde ferait aujourd'hui, pièce par pièce
+  if (req.method === 'GET' && action === 'matin') {
+    try { return res.json(await matin(sql, jour)); }
+    catch (e) { if (/suivi_piece/.test(String(e && e.message))) return erreur(res, 503, 'Table des pièces absente : exécutez sql/suivi-9.sql dans Neon.'); throw e; }
   }
   if (req.method === 'GET' && action === 'collaborateurs') {
     const liste = await sql`SELECT adresse, nom, prenom, site, importe_le FROM suivi_collaborateur ORDER BY nom, prenom`;
@@ -363,6 +415,55 @@ async function traiter(req, res) {
     } else {
       await sql`DELETE FROM suivi_echeance WHERE id = ${xid}`;
       await evenement(sql, x.dossier_id, 'echeance', 'Échéance retirée : ' + x.libelle + ' (prévue le ' + fr(versChaines(x).echeance) + ')', jour);
+    }
+    return res.json({ ok: true });
+  }
+
+  // ---------- Pièces attendues (bloc B, 20/12/2026) ----------
+  if (action === 'piece_ajouter') {
+    const id = +b.id, n = P.nature(b.nature);
+    if (!b.nature || n.id !== b.nature) return erreur(res, 400, 'Choisissez la nature de la pièce.');
+    const [d] = await sql`SELECT id FROM suivi_dossier WHERE id = ${id}`;
+    if (!d) return erreur(res, 404, 'Dossier introuvable.');
+    const lib = texte(b.libelle, 200), aupres = texte(b.aupres, 200) || n.aupres || null;
+    if (n.id === 'autre' && !lib) return erreur(res, 400, 'Précisez la pièce.');
+    const dem = date(b.demandee_le);
+    if (dem && dem > jour) return erreur(res, 400, 'La date de demande ne peut pas être dans le futur.');
+    const delai = b.delai_jours ? Math.max(1, Math.min(60, Math.round(+b.delai_jours) || 0)) || null : null;
+    const [x] = await sql`INSERT INTO suivi_piece (dossier_id, nature, libelle, aupres, demandee_le, delai_jours)
+      VALUES (${id}, ${n.id}, ${lib}, ${aupres}, ${dem}, ${delai}) RETURNING *`;
+    await evenement(sql, id, 'piece', (dem ? 'Pièce demandée le ' + fr(dem) : 'Pièce attendue') + ' : ' + (lib || n.nom) + (aupres ? ' (' + aupres + ')' : ''), dem || jour);
+    return res.json({ piece: versChaines(x) });
+  }
+  if (['piece_demandee', 'piece_relancee', 'piece_recue', 'piece_modifier', 'piece_retirer'].includes(action)) {
+    const pid = +b.piece_id;
+    const [x] = await sql`SELECT * FROM suivi_piece WHERE id = ${pid}`;
+    if (!x) return erreur(res, 404, 'Pièce introuvable.');
+    const p = versChaines(x), n = P.nature(p.nature), nom = p.libelle || n.nom;
+    const le = date(b.date) || jour;
+    if (le > jour) return erreur(res, 400, 'La date ne peut pas être dans le futur.');
+    if (action === 'piece_demandee') {
+      if (p.recue_le) return erreur(res, 409, 'Pièce déjà reçue.');
+      // une nouvelle demande (mise à jour d'une pièce, par exemple) remet le compte des relances à zéro
+      await sql`UPDATE suivi_piece SET demandee_le = ${le}, derniere_relance = NULL, nb_relances = 0 WHERE id = ${pid}`;
+      await evenement(sql, p.dossier_id, 'piece', 'Pièce demandée le ' + fr(le) + ' : ' + nom + (p.aupres ? ' (' + p.aupres + ')' : ''), le);
+    } else if (action === 'piece_relancee') {
+      if (p.recue_le) return erreur(res, 409, 'Pièce déjà reçue.');
+      if (!p.demandee_le) return erreur(res, 409, 'Cette pièce n’a pas encore été demandée : il n’y a rien à relancer.');
+      if (le < p.demandee_le) return erreur(res, 400, 'La relance ne peut pas précéder la demande.');
+      await sql`UPDATE suivi_piece SET derniere_relance = ${le}, nb_relances = nb_relances + 1 WHERE id = ${pid}`;
+      await evenement(sql, p.dossier_id, 'piece', 'Relance n° ' + ((p.nb_relances || 0) + 1) + ' le ' + fr(le) + ' : ' + nom + (p.aupres ? ' (' + p.aupres + ')' : ''), le);
+    } else if (action === 'piece_recue') {
+      if (p.recue_le) return erreur(res, 409, 'Pièce déjà reçue.');
+      await sql`UPDATE suivi_piece SET recue_le = ${le} WHERE id = ${pid}`;
+      await evenement(sql, p.dossier_id, 'piece', 'Pièce reçue le ' + fr(le) + ' : ' + nom, le);
+    } else if (action === 'piece_modifier') {
+      const lib = texte(b.libelle, 200), aupres = texte(b.aupres, 200);
+      const delai = b.delai_jours ? Math.max(1, Math.min(60, Math.round(+b.delai_jours) || 0)) || null : null;
+      await sql`UPDATE suivi_piece SET libelle = ${lib}, aupres = ${aupres}, delai_jours = ${delai} WHERE id = ${pid}`;
+    } else {
+      await sql`DELETE FROM suivi_piece WHERE id = ${pid}`;
+      await evenement(sql, p.dossier_id, 'piece', 'Pièce retirée de la liste : ' + nom, jour);
     }
     return res.json({ ok: true });
   }
