@@ -1400,7 +1400,7 @@ function ouvrir(id) {
     ]);
     v.appendChild(blocDepot);
 
-    var note = el('textarea', { maxlength: '2000', placeholder: 'Note : appel, rendez-vous…', 'aria-label': 'Note' });
+    var note = el('textarea', { maxlength: '2000', placeholder: 'Note : appel, rendez-vous… ou instruction sur le négocié (prix, durée, conditions…) pour MONETA', 'aria-label': 'Note' });
     var ulC = el('ul', { classe: 'chrono' });
     j.evenements.forEach(function (e) { ulC.appendChild(el('li', {}, [el('span', { classe: 'd', texte: fr(e.date_evt) }), el('span', { classe: e.nature, texte: e.texte })])); });
     v.appendChild(el('section', { classe: 'bloc' }, [
@@ -1408,8 +1408,14 @@ function ouvrir(id) {
       el('div', { classe: 'ligne' }, [note]),
       el('div', { classe: 'ligne' }, [el('button', { classe: 'bouton fort petit', texte: 'Ajouter la note', onclick: function () {
         if (!note.value.trim()) return note.focus();
-        api('POST', { action: 'note', id: d.id, texte: note.value }).then(function () { return ouvrir(d.id); }).then(charger).catch(alerte);
-      } })]),
+        dicteeArreter(); api('POST', { action: 'note', id: d.id, texte: note.value }).then(function () { return ouvrir(d.id); }).then(charger).catch(alerte);
+      } }),
+      // MONETA 3.32 (arbitrage de JFD du 18/12) : instruction sur le négocié, retrouvée par MONETA au montage de l'acte
+      el('button', { classe: 'bouton petit', texte: 'Instruction sur le négocié', title: 'Prix, durée, conditions… : MONETA la retrouvera au montage de l’acte', onclick: function () {
+        if (!note.value.trim()) return note.focus();
+        dicteeArreter(); api('POST', { action: 'note', id: d.id, texte: note.value, negocie: true }).then(function () { return ouvrir(d.id); }).then(charger).catch(alerte);
+      } }),
+      boutonDictee(note)]),
       el('p', { classe: 'sous', texte: 'Les mails relevés dans la messagerie s’affichent ici avec leur résumé (jamais leur texte).' }),
       ulC
     ]));
@@ -1767,6 +1773,27 @@ function ficheAppel(p, d) {
       errD.textContent = ''; var dd = {}; for (var k in entrees) dd[k] = entrees[k].value;
       api('POST', { action: 'piece_details', piece_id: p.id, details: dd }).then(function (r) { p.details = r.details; ficheAppel(p, d); }).catch(function (x) { errD.textContent = x.message; });
     } })]), errD]));
+}
+
+/* ---------- Dictée d'une note (MONETA 3.32, 20/12/2026) : micro de Chrome, le texte s'ajoute à la note ---------- */
+var DICTEE = { rec: null, actif: false };
+function dicteeArreter() { DICTEE.actif = false; try { DICTEE.rec && DICTEE.rec.stop(); } catch (e) {} }
+function boutonDictee(zone) {
+  var SRk = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SRk) return null;
+  var b = el('button', { classe: 'bouton petit', texte: '🎤 Dicter' });
+  b.addEventListener('click', function () {
+    if (DICTEE.actif) { dicteeArreter(); b.textContent = '🎤 Dicter'; return; }
+    DICTEE.actif = true; b.textContent = '■ Arrêter la dictée';
+    (function lancer() {
+      var r = new SRk(); r.lang = 'fr-FR'; r.continuous = true; r.interimResults = false;
+      r.onresult = function (ev) { for (var i = ev.resultIndex; i < ev.results.length; i++) if (ev.results[i].isFinal) { var x = ev.results[i][0].transcript.trim(); if (x) zone.value = (zone.value ? zone.value.trim() + ' ' : '') + x; } };
+      r.onerror = function (ev) { if (ev.error === 'not-allowed') { dicteeArreter(); b.textContent = '🎤 Micro refusé par Chrome'; b.title = 'Autorisez le micro (icône à gauche de l’adresse)'; } };
+      r.onend = function () { if (DICTEE.actif) setTimeout(function () { if (DICTEE.actif) lancer(); }, 250); };
+      DICTEE.rec = r; try { r.start(); } catch (e) {}
+    })();
+  });
+  return b;
 }
 
 /* ---------- Enregistrement d'un appel de relance (bloc B, 20/12/2026 ; arbitrage de JFD du 19/12) ----------
