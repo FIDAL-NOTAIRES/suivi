@@ -171,6 +171,9 @@
       objection_date: 'C’était une lettre recommandée, partie le ' + (envoi ? fr(envoi) : '[date d’envoi]') + ', et qui est arrivée chez vous le ' + (recue ? fr(recue) : '[date de réception]') + '.',
       objection_intercommunalite: 'Très bien. Est-ce que vous auriez, s’il vous plaît, les coordonnées mail ou téléphoniques de la personne ou du service qui s’en occupe ?',
       si_refus: 'Bon, c’est bien noté. Est-ce que vous pouvez me redonner le nom de l’entité ou de la communauté de communes qui est titulaire du droit de préemption ?',
+      // 20/12/2026 (bloc B, arbitrage de JFD du 19/12 : enregistrement sur clic, après information de l'interlocuteur) —
+      // phrase proposée par Claude, à valider par JFD
+      information: 'Avant de commencer, je vous précise que je souhaiterais enregistrer notre échange, uniquement pour en garder une trace écrite dans le dossier. Cela vous convient-il ?',
       apres_refus: 'Ensuite : chercher le standard de cette entité et l’appeler pour obtenir l’adresse mail de la personne qui traite la DIA. Ne pas insister auprès de la mairie.'
     };
   }
