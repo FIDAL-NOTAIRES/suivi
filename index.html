@@ -13,6 +13,7 @@
 <script src="https://connexion-omega.vercel.app/bandeau.js" defer></script>
 <script src="/calendrier.js"></script>
 <script src="/types.js"></script>
+<script src="/pieces.js"></script>
 <script src="/lecture.js"></script>
 <style>
 /* ------------------------------------------------------------------
@@ -255,6 +256,8 @@ textarea{min-height:60px;resize:vertical}
 .mail-attente select{flex:1;min-width:180px}
 .rappels li{grid-template-columns:1fr auto}
 .rappels .echu{color:#FFB667;font-weight:600}
+.pieces li{align-items:flex-start}.pieces .mode-relance{color:var(--gris);font-size:12px}.piece-recue{color:#7FD1A0}.sous-ligne{color:var(--gris)}
+.message-relance{white-space:pre-wrap;font-size:12.5px;background:rgba(255,255,255,.04);border:1px solid var(--bord);padding:10px;margin:8px 0}
 .petits{display:flex;gap:6px}
 form.fiche label{display:block;margin-top:10px;font-size:13.5px;color:var(--gris)}
 form.fiche label input,form.fiche label select,form.fiche label textarea{margin-top:3px;display:block}
@@ -415,6 +418,7 @@ dialog .boutons{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
       <div class="marque"><div class="trait"></div><div><b>FIDAL</b><span>NOTAIRES</span></div></div>
       <nav class="raccourcis" aria-label="Commandes">
         <button type="button" class="fort" id="nouveau"><span class="voyant" aria-hidden="true"></span>Nouveau dossier</button>
+        <button type="button" id="matin" title="Ce que la ronde de nuit prépare pour 7 h 30 : listes des collaborateurs et relances">Ce matin</button>
         <button type="button" id="maj" title="Relire tout de suite le Drive : relevés des mails et dossiers proposés">Mettre à jour</button>
         <button type="button" id="verrouiller">Verrouiller</button>
       </nav>
@@ -1356,6 +1360,7 @@ function ouvrir(id) {
     if (d.etape !== 'abandonne' && d.etape !== 'clos' && !d.signature_le) {
       if (T.sablier(d, etat.aujourdhui) || d.date_limite) v.appendChild(el('div', { classe: 'ligne' }, [el('button', { classe: 'bouton petit', texte: 'Réajuster la date limite', onclick: function () { reporterDelai(d); } })]));
       v.appendChild(blocEcheances(d, j.echeances || []));
+      v.appendChild(blocPieces(d, j.pieces === undefined ? null : j.pieces));
     }
 
     var ouverts = j.rappels.filter(function (r) { return !r.fait_le; });
@@ -1408,6 +1413,143 @@ function ouvrir(id) {
       api('POST', { action: 'supprimer', id: d.id }).then(function () { fermerVolet(); etat.choisi = null; return charger(); }).catch(alerte);
     } })]));
     v.appendChild(bloc);
+  }).catch(alerte);
+}
+
+/* ---------- Pièces attendues et relances (bloc B, 20/12/2026) ---------- */
+var PP = window.SuiviPieces;
+function libelleSituation(p, d) {
+  var s = PP.situation(p, d, etat.aujourdhui, C.estOuvre), n = PP.nature(p.nature);
+  if (s.etat === 'recue') return { texte: 'Reçue le ' + fr(p.recue_le), classe: 'piece-recue' };
+  if (s.etat === 'a_demander') return { texte: 'Pas encore demandée', classe: 'echu' };
+  var dem = 'Demandée le ' + fr(p.demandee_le) + (p.nb_relances ? ' · ' + pluriel(p.nb_relances, 'relance') + ', la dernière le ' + fr(p.derniere_relance) : '');
+  if (s.etat === 'sans_relance') return { texte: dem, classe: '' };
+  if (s.etat === 'a_relancer') return { texte: dem + ' · à relancer aujourd’hui', classe: 'rouge-fort' };
+  return { texte: dem + ' · prochaine relance le ' + fr(s.prochaine), classe: '' };
+}
+function pieceAction(action, piece, id, extra) {
+  var corps = { action: action, piece_id: piece.id };
+  for (var k in extra || {}) corps[k] = extra[k];
+  return api('POST', corps).then(function () { return id ? ouvrir(id) : null; }).catch(alerte);
+}
+function demanderDate(question) {
+  var r = window.prompt(question + ' (JJ/MM/AAAA, vide = aujourd’hui)', '');
+  if (r === null) return null;
+  r = r.trim(); if (!r) return etat.aujourdhui;
+  var m = r.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) { window.alert('Date illisible : ' + r); return null; }
+  return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+}
+function blocPieces(d, pieces) {
+  var sec = el('section', { classe: 'bloc' }, [el('h3', { texte: 'Pièces attendues' })]);
+  if (pieces === null) { sec.appendChild(el('p', { classe: 'sous', texte: 'Table des pièces absente : exécutez sql/suivi-9.sql dans Neon.' })); return sec; }
+  var ouvertes = pieces.filter(function (p) { return !p.recue_le; }), recues = pieces.filter(function (p) { return p.recue_le; });
+  var ul = el('ul', { classe: 'chrono rappels pieces' });
+  ouvertes.forEach(function (p) {
+    var n = PP.nature(p.nature), s = libelleSituation(p, d);
+    var boutons = [];
+    if (!p.demandee_le) boutons.push(el('button', { classe: 'bouton petit', texte: 'Demandée', onclick: function () { var j = demanderDate('Date de la demande'); if (j) pieceAction('piece_demandee', p, d.id, { date: j }); } }));
+    else if (n.relance !== 'aucune') boutons.push(el('button', { classe: 'bouton petit', texte: 'Relancée', title: 'Inscrire une relance faite', onclick: function () { var j = demanderDate('Date de la relance'); if (j) pieceAction('piece_relancee', p, d.id, { date: j }); } }));
+    boutons.push(el('button', { classe: 'bouton petit fort', texte: 'Reçue', onclick: function () { var j = demanderDate('Date de réception'); if (j) pieceAction('piece_recue', p, d.id, { date: j }); } }));
+    boutons.push(el('button', { classe: 'bouton petit', texte: '⋯', title: 'Modifier ou retirer', 'aria-label': 'Modifier ou retirer la pièce', onclick: function () { modifierPiece(p, d); } }));
+    ul.appendChild(el('li', {}, [
+      el('span', {}, [
+        el('b', { texte: p.libelle || n.nom }), p.aupres ? el('span', { classe: 'sous-ligne', texte: ' — ' + p.aupres }) : null,
+        el('br'), el('span', { classe: s.classe, texte: s.texte }),
+        el('br'), el('span', { classe: 'mode-relance', texte: PP.MODES[n.relance] + (p.delai_jours ? ' · tous les ' + p.delai_jours + ' jours' : '') })
+      ]),
+      el('span', { classe: 'petits' }, boutons)
+    ]));
+  });
+  sec.appendChild(ouvertes.length ? ul : el('p', { classe: 'sous', texte: 'Aucune pièce attendue.' }));
+  if (recues.length) {
+    var det = el('details', {}, [el('summary', { texte: pluriel(recues.length, 'pièce reçue', 'pièces reçues') })]);
+    var ulR = el('ul', { classe: 'chrono' });
+    recues.forEach(function (p) { ulR.appendChild(el('li', {}, [el('span', { classe: 'd', texte: fr(p.recue_le) }), el('span', { texte: (p.libelle || PP.nature(p.nature).nom) + (p.aupres ? ' — ' + p.aupres : '') })])); });
+    det.appendChild(ulR); sec.appendChild(det);
+  }
+  // ajout d'une pièce
+  var sel = el('select', { 'aria-label': 'Nature de la pièce' });
+  PP.NATURES.forEach(function (n) { sel.appendChild(el('option', { value: n.id, texte: n.nom })); });
+  var lib = el('input', { type: 'text', maxlength: '200', placeholder: 'Précision (ex. : état daté, mesurage Carrez)', 'aria-label': 'Précision' });
+  var aupres = el('input', { type: 'text', maxlength: '200', placeholder: 'Demandée à', 'aria-label': 'Demandée à' });
+  var dem = el('input', { type: 'date', 'aria-label': 'Demandée le', style: 'max-width:170px', max: etat.aujourdhui });
+  var regle = el('p', { classe: 'sous' });
+  function majRegle() {
+    var n = PP.nature(sel.value); aupres.placeholder = 'Demandée à' + (n.aupres ? ' (' + n.aupres + ')' : '');
+    regle.textContent = PP.MODES[n.relance] + '.' + (n.payante ? ' Pièce payante : la demande est faite par le collaborateur.' : '') +
+      (n.commune ? ' Commune particulière à vérifier avant la relance (module à venir).' : '');
+  }
+  sel.addEventListener('change', majRegle); majRegle();
+  var err = el('div', { classe: 'erreur' });
+  sec.appendChild(el('div', { classe: 'ligne' }, [sel]));
+  sec.appendChild(el('div', { classe: 'ligne' }, [lib]));
+  sec.appendChild(el('div', { classe: 'ligne' }, [aupres]));
+  sec.appendChild(el('div', { classe: 'ligne' }, [el('label', { classe: 'sous', texte: 'Demandée le (vide : pas encore demandée) ' }), dem,
+    el('button', { classe: 'bouton petit', texte: 'Ajouter la pièce', onclick: function () {
+      err.textContent = '';
+      api('POST', { action: 'piece_ajouter', id: d.id, nature: sel.value, libelle: lib.value, aupres: aupres.value, demandee_le: dem.value })
+        .then(function () { return ouvrir(d.id); }).catch(function (x) { err.textContent = x.message; });
+    } })]));
+  sec.appendChild(regle); sec.appendChild(err);
+  sec.appendChild(el('p', { classe: 'sous', texte: 'Rythme : 1re relance ' + PP.DELAI + ' jours après la demande, puis tous les ' + PP.DELAI + ' jours ; ' + PP.DELAI_PROCHE + ' jours quand la signature est à moins de ' + PP.SEUIL_PROCHE + ' jours. Rien un jour férié ni le week-end.' }));
+  return sec;
+}
+function modifierPiece(p, d) {
+  var choix = window.prompt('Pièce « ' + (p.libelle || PP.nature(p.nature).nom) + ' »\n\n1 = modifier la précision\n2 = modifier « demandée à »\n3 = rythme propre (jours entre deux relances)\n4 = nouvelle demande (mise à jour de la pièce)\n5 = retirer de la liste', '');
+  if (!choix) return;
+  var m = { libelle: p.libelle || '', aupres: p.aupres || '', delai_jours: p.delai_jours || '' };
+  if (choix.trim() === '1') { var v = window.prompt('Précision', m.libelle); if (v === null) return; m.libelle = v; }
+  else if (choix.trim() === '2') { var w = window.prompt('Demandée à', m.aupres); if (w === null) return; m.aupres = w; }
+  else if (choix.trim() === '3') { var x = window.prompt('Nombre de jours entre deux relances (vide = ' + PP.DELAI + ')', m.delai_jours); if (x === null) return; m.delai_jours = x.trim(); }
+  else if (choix.trim() === '4') { var j = demanderDate('Date de la nouvelle demande'); if (j) pieceAction('piece_demandee', p, d.id, { date: j }); return; }
+  else if (choix.trim() === '5') { if (window.confirm('Retirer cette pièce de la liste ?')) pieceAction('piece_retirer', p, d.id); return; }
+  else return;
+  pieceAction('piece_modifier', p, d.id, m);
+}
+
+/* ---------- Écran « Ce matin » : ce que la ronde de nuit prépare pour 7 h 30 ---------- */
+function ouvrirMatin() {
+  return api('GET', { action: 'matin' }).then(function (j) {
+    var v = enteteVolet('Ce matin — ' + dateLongue(j.aujourdhui));
+    if (!j.jour_ouvre) v.appendChild(el('p', { classe: 'fete', texte: 'Jour non ouvré : aucune relance ne part aujourd’hui, rien n’est envoyé.' }));
+    v.appendChild(el('p', { classe: 'sous', texte: 'Rien n’est envoyé la nuit : tout part à 7 h 30. Tant que la boîte automate n’est pas créée, rien ne part seul : les relances ci-dessous sont à envoyer à la main, puis à marquer « Envoyée ».' }));
+
+    var nom = function (a) { return a.charAt(0) === '(' ? a : nomEtude(a); };
+    var collabs = Object.keys(j.par_collaborateur).sort(function (a, b) { return nom(a).localeCompare(nom(b), 'fr'); });
+    var sec1 = el('section', { classe: 'bloc' }, [el('h3', { texte: 'Liste de chaque collaborateur (' + j.taches.length + ')' })]);
+    if (!collabs.length) sec1.appendChild(el('p', { classe: 'sous', texte: 'Rien à faire ce matin.' }));
+    collabs.forEach(function (a) {
+      var l = j.par_collaborateur[a], ul = el('ul', { classe: 'chrono' });
+      l.forEach(function (t) {
+        ul.appendChild(el('li', {}, [
+          el('span', { classe: 'd', texte: t.numero || '' }),
+          el('span', {}, [el('button', { classe: 'lien', texte: t.intitule, onclick: function () { ouvrir(t.dossier_id); } }), el('br'),
+            el('span', { classe: t.tache === 'demander' ? 'echu' : '', texte: t.texte }),
+            t.demandee_le ? el('span', { classe: 'sous-ligne', texte: ' — demandée le ' + fr(t.demandee_le) + (t.nb_relances ? ', ' + pluriel(t.nb_relances, 'relance') : '') }) : null])
+        ]));
+      });
+      sec1.appendChild(el('details', { open: '' }, [el('summary', { texte: nom(a) + ' (' + l.length + ')' }), ul]));
+    });
+    v.appendChild(sec1);
+
+    var sec2 = el('section', { classe: 'bloc' }, [el('h3', { texte: 'Relances qui partiront seules à 7 h 30 (' + j.envois.length + ')' })]);
+    if (!j.envois.length) sec2.appendChild(el('p', { classe: 'sous', texte: 'Aucune relance aux tiers ce matin.' }));
+    j.envois.forEach(function (e) {
+      var pre = el('pre', { classe: 'message-relance', texte: 'Objet : ' + e.message.objet + '\n\n' + e.message.corps });
+      sec2.appendChild(el('details', {}, [
+        el('summary', { texte: (e.numero ? e.numero + ' · ' : '') + e.intitule + ' — ' + e.piece + (e.aupres ? ' (' + e.aupres + ')' : '') }),
+        pre,
+        el('div', { classe: 'ligne' }, [el('button', { classe: 'bouton petit', texte: 'Envoyée', title: 'Inscrire la relance comme faite aujourd’hui', onclick: function () {
+          pieceAction('piece_relancee', { id: e.piece_id }, null, { date: j.aujourdhui }).then(ouvrirMatin);
+        } })])
+      ]));
+    });
+    v.appendChild(sec2);
+
+    v.appendChild(el('section', { classe: 'bloc' }, [el('h3', { texte: 'Synthèse du notaire' }),
+      el('p', { classe: 'sous', texte: pluriel(j.taches.length, 'tâche') + ' pour les collaborateurs, ' + pluriel(j.envois.length, 'relance automatique', 'relances automatiques') + ', ' +
+        pluriel(j.en_attente.length, 'pièce', 'pièces') + ' en attente dans le délai.' })]));
   }).catch(alerte);
 }
 
@@ -1580,6 +1722,7 @@ function formulaire(d, prop) {
   return f;
 }
 $('nouveau').addEventListener('click', function () { nouveauDossier(null); });
+$('matin').addEventListener('click', function () { ouvrirMatin(); });
 
 /* ---------- Mail glissé : lecture sur le poste et préremplissage ---------- */
 var chargementMsg = null;
