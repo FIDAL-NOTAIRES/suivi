@@ -257,6 +257,7 @@ textarea{min-height:60px;resize:vertical}
 .rappels li{grid-template-columns:1fr auto}
 .rappels .echu{color:#FFB667;font-weight:600}
 .pieces li{align-items:flex-start}.pieces .mode-relance{color:var(--gris);font-size:12px}.piece-recue{color:#7FD1A0}.sous-ligne{color:var(--gris)}
+.fiche-client input,.fiche-client textarea{width:100%}
 .message-relance{white-space:pre-wrap;font-size:12.5px;background:rgba(255,255,255,.04);border:1px solid var(--bord);padding:10px;margin:8px 0}
 .petits{display:flex;gap:6px}
 form.fiche label{display:block;margin-top:10px;font-size:13.5px;color:var(--gris)}
@@ -419,6 +420,7 @@ dialog .boutons{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
       <nav class="raccourcis" aria-label="Commandes">
         <button type="button" class="fort" id="nouveau"><span class="voyant" aria-hidden="true"></span>Nouveau dossier</button>
         <button type="button" id="matin" title="Ce que la ronde de nuit prépare pour 7 h 30 : listes des collaborateurs et relances">Ce matin</button>
+        <button type="button" id="relances-clients" title="Clients à relancer : messages préparés, envoyés par le collaborateur">Relances clients</button>
         <button type="button" id="maj" title="Relire tout de suite le Drive : relevés des mails et dossiers proposés">Mettre à jour</button>
         <button type="button" id="verrouiller">Verrouiller</button>
       </nav>
@@ -1526,7 +1528,8 @@ function ouvrirMatin() {
           el('span', { classe: 'd', texte: t.numero || '' }),
           el('span', {}, [el('button', { classe: 'lien', texte: t.intitule, onclick: function () { ouvrir(t.dossier_id); } }), el('br'),
             el('span', { classe: t.tache === 'demander' ? 'echu' : '', texte: t.texte }),
-            t.demandee_le ? el('span', { classe: 'sous-ligne', texte: ' — demandée le ' + fr(t.demandee_le) + (t.nb_relances ? ', ' + pluriel(t.nb_relances, 'relance') : '') }) : null])
+            t.demandee_le ? el('span', { classe: 'sous-ligne', texte: ' — demandée le ' + fr(t.demandee_le) + (t.nb_relances ? ', ' + pluriel(t.nb_relances, 'relance') : '') }) : null,
+            t.tache === 'relance_client' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Voir le message', onclick: function () { ouvrirRelancesClients(); } }) : null])
         ]));
       });
       sec1.appendChild(el('details', { open: '' }, [el('summary', { texte: nom(a) + ' (' + l.length + ')' }), ul]));
@@ -1550,6 +1553,80 @@ function ouvrirMatin() {
     v.appendChild(el('section', { classe: 'bloc' }, [el('h3', { texte: 'Synthèse du notaire' }),
       el('p', { classe: 'sous', texte: pluriel(j.taches.length, 'tâche') + ' pour les collaborateurs, ' + pluriel(j.envois.length, 'relance automatique', 'relances automatiques') + ', ' +
         pluriel(j.en_attente.length, 'pièce', 'pièces') + ' en attente dans le délai.' })]));
+  }).catch(alerte);
+}
+
+/* ---------- Écran « Relances clients » (bloc B, lot 2, 20/12/2026) ----------
+   Une fiche par client ; le message est préparé et modifiable ; « Générer le mail » ouvre le brouillon dans Outlook
+   (signature du collaborateur ajoutée par Outlook), avec le robot en copie cachée ; le collaborateur l'envoie lui-même.
+   Le clic ne vaut PAS relance faite : c'est le robot qui l'inscrira quand le mail partira ; d'ici là, bouton « Relancée ». */
+function lienCourriel(a, objet, corps, robot) {
+  var q = ['subject=' + encodeURIComponent(objet), 'body=' + encodeURIComponent(String(corps).replace(/\r?\n/g, '\r\n'))];
+  if (robot) q.unshift('bcc=' + encodeURIComponent(robot));
+  return 'mailto:' + (a ? encodeURIComponent(a).replace(/%40/g, '@') : '') + '?' + q.join('&');
+}
+function ouvrirRelancesClients() {
+  return api('GET', { action: 'relances_clients' }).then(function (j) {
+    var v = enteteVolet('Relances clients');
+    v.appendChild(el('p', { classe: 'sous', texte: 'Jamais de relance automatique aux clients : chaque message est préparé ici, relu et envoyé par le collaborateur depuis son Outlook. « Générer le mail » ouvre le brouillon ; il ne part que lorsque vous cliquez sur « Envoyer » dans Outlook.' }));
+    if (!j.robot) v.appendChild(el('p', { classe: 'fete', texte: 'Adresse du robot pas encore réglée (boîte automate à créer) : pas de copie cachée, et la relance doit être inscrite à la main avec « Relancée » après l’envoi.' }));
+    if (!j.fiches.length) v.appendChild(el('p', { classe: 'sous', texte: 'Aucun client à relancer aujourd’hui.' }));
+    j.fiches.forEach(function (f) {
+      var ids = f.pieces.map(function (p) { return p.id; });
+      var carte = el('section', { classe: 'bloc fiche-client' });
+      carte.appendChild(el('h3', {}, [el('button', { classe: 'lien', texte: (f.dossier.numero ? f.dossier.numero + ' · ' : '') + f.dossier.intitule, onclick: function () { ouvrir(f.dossier.id); } })]));
+      var ul = el('ul', { classe: 'chrono' });
+      f.pieces.forEach(function (p) {
+        ul.appendChild(el('li', {}, [el('span', { classe: 'd', texte: fr(p.demandee_le) }),
+          el('span', { texte: p.piece + ' — demandée il y a ' + pluriel(p.retard, 'jour') + (p.nb_relances ? ', ' + pluriel(p.nb_relances, 'relance') + ' (la dernière le ' + fr(p.derniere_relance) + ')' : ', jamais relancée') })]));
+      });
+      carte.appendChild(ul);
+      if (f.collaborateurs.length) carte.appendChild(el('p', { classe: 'sous', texte: 'Suivi par ' + f.collaborateurs.map(nomEtude).join(', ') }));
+
+      // destinataire : adresse retenue, ou choix parmi les correspondants du dossier
+      var choix = el('input', { type: 'email', 'aria-label': 'Adresse du client', placeholder: 'Adresse du client', value: f.destinataire || '', list: 'adr-' + ids[0] });
+      var dl = el('datalist', { id: 'adr-' + ids[0] });
+      (f.adresses_dossier || []).forEach(function (a) { dl.appendChild(el('option', { value: a })); });
+      var errA = el('div', { classe: 'erreur' });
+      var garder = el('button', { classe: 'bouton petit', texte: 'Retenir cette adresse', onclick: function () {
+        errA.textContent = '';
+        api('POST', { action: 'piece_destinataire', pieces: ids, destinataire: choix.value.trim() }).then(function () { garder.textContent = 'Adresse retenue'; }).catch(function (x) { errA.textContent = x.message; });
+      } });
+      carte.appendChild(el('div', { classe: 'ligne' }, [choix, dl, garder]));
+      carte.appendChild(errA);
+
+      var objet = el('input', { type: 'text', 'aria-label': 'Objet', value: f.message.objet });
+      var corps = el('textarea', { 'aria-label': 'Message', rows: '12' }); corps.value = f.message.corps;
+      carte.appendChild(el('div', { classe: 'ligne' }, [objet]));
+      carte.appendChild(el('div', { classe: 'ligne' }, [corps]));
+      var errG = el('div', { classe: 'erreur' });
+      carte.appendChild(el('div', { classe: 'ligne' }, [
+        el('button', { classe: 'bouton fort petit', texte: 'Générer le mail', onclick: function () {
+          errG.textContent = '';
+          if (!choix.value.trim()) { errG.textContent = 'Indiquez l’adresse du client.'; return choix.focus(); }
+          window.location.href = lienCourriel(choix.value.trim(), objet.value, corps.value, j.robot);
+        } }),
+        el('button', { classe: 'bouton petit', texte: 'Relancée', title: 'Inscrire la relance (en attendant que le robot le fasse)', onclick: function () {
+          if (!window.confirm('Inscrire la relance de ' + pluriel(ids.length, 'pièce') + ' à la date d’aujourd’hui ? (seulement si le mail est bien parti, ou si vous avez appelé)')) return;
+          Promise.all(ids.map(function (id) { return api('POST', { action: 'piece_relancee', piece_id: id, date: j.aujourdhui }); })).then(ouvrirRelancesClients).catch(alerte);
+        } })
+      ]));
+      carte.appendChild(errG);
+      carte.appendChild(el('details', {}, [el('summary', { texte: 'Plutôt un appel ? Proposition de message' }), el('p', { classe: 'message-relance', texte: f.message.telephone })]));
+      v.appendChild(carte);
+    });
+
+    // réglage : adresse du robot
+    var robot = el('input', { type: 'email', 'aria-label': 'Adresse du robot', placeholder: 'adresse de la boîte automate', value: j.robot || '' });
+    var errR = el('div', { classe: 'erreur' });
+    v.appendChild(el('section', { classe: 'bloc' }, [
+      el('h3', { texte: 'Réglage : copie cachée au robot' }),
+      el('p', { classe: 'sous', texte: 'Quand la boîte automate existera, son adresse sera mise en copie cachée de chaque brouillon ; le robot inscrira la relance comme faite à la date réelle d’envoi.' }),
+      el('div', { classe: 'ligne' }, [robot, el('button', { classe: 'bouton petit', texte: 'Enregistrer', onclick: function () {
+        errR.textContent = '';
+        api('POST', { action: 'reglage_robot', adresse: robot.value.trim() }).then(ouvrirRelancesClients).catch(function (x) { errR.textContent = x.message; });
+      } })]), errR
+    ]));
   }).catch(alerte);
 }
 
@@ -1723,6 +1800,7 @@ function formulaire(d, prop) {
 }
 $('nouveau').addEventListener('click', function () { nouveauDossier(null); });
 $('matin').addEventListener('click', function () { ouvrirMatin(); });
+$('relances-clients').addEventListener('click', function () { ouvrirRelancesClients(); });
 
 /* ---------- Mail glissé : lecture sur le poste et préremplissage ---------- */
 var chargementMsg = null;
