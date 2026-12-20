@@ -258,6 +258,8 @@ textarea{min-height:60px;resize:vertical}
 .rappels .echu{color:#FFB667;font-weight:600}
 .pieces li{align-items:flex-start}.pieces .mode-relance{color:var(--gris);font-size:12px}.piece-recue{color:#7FD1A0}.sous-ligne{color:var(--gris)}
 .fiche-client input,.fiche-client textarea{width:100%}
+.volet a[href^="tel:"]{color:var(--cyan);font-weight:600}
+.pave-appel{border-left:3px solid var(--jaune);padding:4px 12px;margin:10px 0}.pave-appel h4{margin:0 0 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--gris)}.pave-appel p{margin:0;font-size:15px;line-height:1.5}.pave-appel.objection{border-left-color:var(--bord)}
 .message-relance{white-space:pre-wrap;font-size:12.5px;background:rgba(255,255,255,.04);border:1px solid var(--bord);padding:10px;margin:8px 0}
 .petits{display:flex;gap:6px}
 form.fiche label{display:block;margin-top:10px;font-size:13.5px;color:var(--gris)}
@@ -1442,6 +1444,12 @@ function demanderDate(question) {
   if (!m) { window.alert('Date illisible : ' + r); return null; }
   return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
 }
+function delaiDIA(p, d) {
+  var fin = PP.finDelaiDIA((p.details || {}).recue_mairie_le);
+  if (!fin) return el('span', { classe: 'echu', texte: ' · date de réception en mairie à compléter (fiche d’appel)' });
+  var avant = d.signature_prevue && !d.signature_le && d.signature_prevue <= fin;
+  return el('span', { classe: avant ? 'rouge-fort' : 'mode-relance', texte: ' · fin du délai le ' + fr(fin) + (avant ? ' — signature prévue avant !' : '') });
+}
 function blocPieces(d, pieces) {
   var sec = el('section', { classe: 'bloc' }, [el('h3', { texte: 'Pièces attendues' })]);
   if (pieces === null) { sec.appendChild(el('p', { classe: 'sous', texte: 'Table des pièces absente : exécutez sql/suivi-9.sql dans Neon.' })); return sec; }
@@ -1453,12 +1461,14 @@ function blocPieces(d, pieces) {
     if (!p.demandee_le) boutons.push(el('button', { classe: 'bouton petit', texte: 'Demandée', onclick: function () { var j = demanderDate('Date de la demande'); if (j) pieceAction('piece_demandee', p, d.id, { date: j }); } }));
     else if (n.relance !== 'aucune') boutons.push(el('button', { classe: 'bouton petit', texte: 'Relancée', title: 'Inscrire une relance faite', onclick: function () { var j = demanderDate('Date de la relance'); if (j) pieceAction('piece_relancee', p, d.id, { date: j }); } }));
     boutons.push(el('button', { classe: 'bouton petit fort', texte: 'Reçue', onclick: function () { var j = demanderDate('Date de réception'); if (j) pieceAction('piece_recue', p, d.id, { date: j }); } }));
+    if (n.id === 'dia') boutons.unshift(el('button', { classe: 'bouton petit', texte: 'Fiche d’appel', onclick: function () { ficheAppel(p, d); } }));
     boutons.push(el('button', { classe: 'bouton petit', texte: '⋯', title: 'Modifier ou retirer', 'aria-label': 'Modifier ou retirer la pièce', onclick: function () { modifierPiece(p, d); } }));
     ul.appendChild(el('li', {}, [
       el('span', {}, [
         el('b', { texte: p.libelle || n.nom }), p.aupres ? el('span', { classe: 'sous-ligne', texte: ' — ' + p.aupres }) : null,
         el('br'), el('span', { classe: s.classe, texte: s.texte }),
-        el('br'), el('span', { classe: 'mode-relance', texte: PP.MODES[n.relance] + (p.delai_jours ? ' · tous les ' + p.delai_jours + ' jours' : '') })
+        el('br'), el('span', { classe: 'mode-relance', texte: PP.MODES[n.relance] + (p.delai_jours ? ' · tous les ' + p.delai_jours + ' jours' : '') }),
+        n.id === 'dia' ? delaiDIA(p, d) : null
       ]),
       el('span', { classe: 'petits' }, boutons)
     ]));
@@ -1529,7 +1539,9 @@ function ouvrirMatin() {
           el('span', {}, [el('button', { classe: 'lien', texte: t.intitule, onclick: function () { ouvrir(t.dossier_id); } }), el('br'),
             el('span', { classe: t.tache === 'demander' ? 'echu' : '', texte: t.texte }),
             t.demandee_le ? el('span', { classe: 'sous-ligne', texte: ' — demandée le ' + fr(t.demandee_le) + (t.nb_relances ? ', ' + pluriel(t.nb_relances, 'relance') : '') }) : null,
-            t.tache === 'relance_client' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Voir le message', onclick: function () { ouvrirRelancesClients(); } }) : null])
+            t.tache === 'relance_client' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Voir le message', onclick: function () { ouvrirRelancesClients(); } }) : null,
+            t.tache === 'telephone' && t.nature === 'dia' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Fiche d’appel', onclick: function () { ouvrirFicheAppel(t.dossier_id, t.piece_id); } }) : null,
+            t.alerte_signature ? el('div', { classe: 'rouge-fort', texte: 'Fin du délai de préemption le ' + fr(t.fin_delai) + ' : signature prévue avant !' }) : null])
         ]));
       });
       sec1.appendChild(el('details', { open: '' }, [el('summary', { texte: nom(a) + ' (' + l.length + ')' }), ul]));
@@ -1628,6 +1640,84 @@ function ouvrirRelancesClients() {
       } })]), errR
     ]));
   }).catch(alerte);
+}
+
+/* ---------- Fiche de rappel téléphonique de la DIA (bloc B, lot 3, 20/12/2026) ---------- */
+function ouvrirFicheAppel(dossierId, pieceId) {
+  return api('GET', { action: 'dossier', id: dossierId }).then(function (j) {
+    var p = (j.pieces || []).filter(function (x) { return x.id === pieceId; })[0];
+    if (!p) throw new Error('Pièce introuvable.');
+    ficheAppel(p, j.dossier);
+  }).catch(alerte);
+}
+function ficheAppel(p, d) {
+  var det = p.details || {};
+  var appelant = (d.etude_relances && d.etude_relances[0]) ? nomEtude(d.etude_relances[0]) : ((d.etude || []).filter(function (a) { return !T.estPartagee(a); }).map(nomEtude)[0] || '');
+  var f = PP.ficheDIA(p, d, appelant);
+  var v = enteteVolet('Fiche d’appel — DIA');
+  v.appendChild(el('div', { classe: 'sous' }, [el('button', { classe: 'lien', texte: d.intitule, onclick: function () { ouvrir(d.id); } })]));
+
+  // l'essentiel, en tête
+  var tete = el('section', { classe: 'bloc' });
+  if (det.telephone) tete.appendChild(el('p', {}, [el('b', { texte: 'Numéro : ' }), el('a', { href: 'tel:' + det.telephone.replace(/[^\d+]/g, ''), texte: det.telephone })]));
+  tete.appendChild(el('p', { texte: 'Service : ' + (det.service || '— (à compléter)') + (det.interlocuteur ? ' · interlocuteur : ' + (det.civilite ? det.civilite + ' ' : '') + det.interlocuteur : '') }));
+  tete.appendChild(el('p', { texte: 'Bien : ' + (det.bien || '— (à compléter)') + (det.cadastre ? ' · cadastre ' + det.cadastre : '') }));
+  tete.appendChild(el('p', { texte: 'Recommandé parti le ' + (p.demandee_le ? fr(p.demandee_le) : '—') + ', reçu en mairie le ' + (det.recue_mairie_le ? fr(det.recue_mairie_le) : '— (date de l’avis de réception à compléter)') }));
+  if (f.fin_delai) {
+    var avant = d.signature_prevue && !d.signature_le && d.signature_prevue <= f.fin_delai;
+    tete.appendChild(el('p', { classe: avant ? 'rouge-fort' : '', texte: 'Fin du délai de deux mois : ' + fr(f.fin_delai) + (avant ? ' — ATTENTION : signature prévue le ' + fr(d.signature_prevue) + ', avant la fin du délai' : '') }));
+    tete.appendChild(el('p', { classe: 'sous', texte: 'Délai calculé à compter de la réception en mairie (art. L213-2 C. urb.). Une demande de pièces ou de visite le suspend : à vérifier si la mairie en a fait une.' }));
+  }
+  if (det.titulaire) tete.appendChild(el('p', { texte: 'Titulaire du droit de préemption : ' + det.titulaire + (det.titulaire_contact ? ' — ' + det.titulaire_contact : '') }));
+  v.appendChild(tete);
+
+  // le déroulé de l'appel
+  function pave(titre, texte, classe) { return el('div', { classe: 'pave-appel' + (classe ? ' ' + classe : '') }, [el('h4', { texte: titre }), el('p', { texte: texte })]); }
+  v.appendChild(el('section', { classe: 'bloc' }, [
+    el('h3', { texte: 'Déroulé' }),
+    pave('Ouverture', f.ouverture),
+    pave('Si l’on vous demande la date d’envoi', f.objection_date, 'objection'),
+    pave('Si la mairie dit avoir transmis à la communauté de communes', f.objection_intercommunalite, 'objection'),
+    pave('Si elle ne donne pas les coordonnées (on n’insiste pas)', f.si_refus, 'objection'),
+    el('p', { classe: 'sous', texte: f.apres_refus }),
+    el('p', { classe: 'sous', texte: 'Ton souple, pas formel : l’interlocuteur n’est pas obligé de répondre. Dans la plupart des cas, il prend le point directement.' })
+  ]));
+
+  // après l'appel
+  var cr = el('textarea', { rows: '4', maxlength: '2000', placeholder: 'Ce qui a été dit : reçue ou non, en cours, transmise à…, coordonnées obtenues, ou « pas de réponse »', 'aria-label': 'Compte rendu de l’appel' });
+  var errC = el('div', { classe: 'erreur' });
+  v.appendChild(el('section', { classe: 'bloc' }, [
+    el('h3', { texte: 'Après l’appel' }), el('div', { classe: 'ligne' }, [cr]),
+    el('div', { classe: 'ligne' }, [
+      el('button', { classe: 'bouton fort petit', texte: 'Appel fait', onclick: function () {
+        errC.textContent = '';
+        api('POST', { action: 'piece_appel', piece_id: p.id, compte_rendu: cr.value }).then(function () { return ouvrir(d.id); }).then(charger).catch(function (x) { errC.textContent = x.message; });
+      } }),
+      el('button', { classe: 'bouton petit', texte: 'Réponse reçue (DIA purgée ou décision)', onclick: function () {
+        var jr = demanderDate('Date de la réponse'); if (jr) pieceAction('piece_recue', p, d.id, { date: jr });
+      } })
+    ]), errC,
+    el('p', { classe: 'sous', texte: 'Le compte rendu entre dans la chronologie du dossier ; la prochaine relance se cale sur cet appel.' })
+  ]));
+
+  // renseignements à garder
+  var champs = [['recue_mairie_le', 'Reçue en mairie le', 'date'], ['service', 'Service', 'text'], ['telephone', 'Numéro', 'tel'], ['civilite', 'Madame ou Monsieur', 'text'],
+    ['interlocuteur', 'Nom de l’interlocuteur', 'text'], ['bien', 'Adresse du bien', 'text'], ['cadastre', 'Références cadastrales', 'text'],
+    ['titulaire', 'Titulaire du droit de préemption, s’il n’est pas la commune', 'text'], ['titulaire_contact', 'Contact chez ce titulaire', 'text']];
+  var form = el('div', {});
+  var entrees = {};
+  champs.forEach(function (c) {
+    var i = el('input', { type: c[2], 'aria-label': c[1], placeholder: c[1], value: det[c[0]] || '' });
+    if (c[2] === 'date') i.max = etat.aujourdhui;
+    entrees[c[0]] = i;
+    form.appendChild(el('div', { classe: 'ligne' }, [el('label', { classe: 'sous', texte: c[1], style: 'min-width:150px' }), i]));
+  });
+  var errD = el('div', { classe: 'erreur' });
+  v.appendChild(el('section', { classe: 'bloc' }, [el('h3', { texte: 'Renseignements de la fiche' }), form,
+    el('div', { classe: 'ligne' }, [el('button', { classe: 'bouton petit', texte: 'Enregistrer', onclick: function () {
+      errD.textContent = ''; var dd = {}; for (var k in entrees) dd[k] = entrees[k].value;
+      api('POST', { action: 'piece_details', piece_id: p.id, details: dd }).then(function (r) { p.details = r.details; ficheAppel(p, d); }).catch(function (x) { errD.textContent = x.message; });
+    } })]), errD]));
 }
 
 /* ---------- Échéances datées tirées de l'acte ---------- */
