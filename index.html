@@ -1721,6 +1721,7 @@ function ficheAppel(p, d) {
   function pave(titre, texte, classe) { return el('div', { classe: 'pave-appel' + (classe ? ' ' + classe : '') }, [el('h4', { texte: titre }), el('p', { texte: texte })]); }
   v.appendChild(el('section', { classe: 'bloc' }, [
     el('h3', { texte: 'Déroulé' }),
+    pave('Pour enregistrer l’appel : prévenir d’abord', f.information, 'objection'),
     pave('Ouverture', f.ouverture),
     pave('Si l’on vous demande la date d’envoi', f.objection_date, 'objection'),
     pave('Si la mairie dit avoir transmis à la communauté de communes', f.objection_intercommunalite, 'objection'),
@@ -1729,9 +1730,10 @@ function ficheAppel(p, d) {
     el('p', { classe: 'sous', texte: 'Ton souple, pas formel : l’interlocuteur n’est pas obligé de répondre. Dans la plupart des cas, il prend le point directement.' })
   ]));
 
-  // après l'appel
-  var cr = el('textarea', { rows: '4', maxlength: '2000', placeholder: 'Ce qui a été dit : reçue ou non, en cours, transmise à…, coordonnées obtenues, ou « pas de réponse »', 'aria-label': 'Compte rendu de l’appel' });
+  // enregistrement de l'appel (bloc B, arbitrage de JFD du 19/12) : rien ne démarre avant la case cochée et le clic
+  var cr = el('textarea', { rows: '6', maxlength: '2000', placeholder: 'Ce qui a été dit : reçue ou non, en cours, transmise à…, coordonnées obtenues, ou « pas de réponse »', 'aria-label': 'Compte rendu de l’appel' });
   var errC = el('div', { classe: 'erreur' });
+  v.appendChild(blocEnregistrement(cr, p, d));
   v.appendChild(el('section', { classe: 'bloc' }, [
     el('h3', { texte: 'Après l’appel' }), el('div', { classe: 'ligne' }, [cr]),
     el('div', { classe: 'ligne' }, [
@@ -1765,6 +1767,74 @@ function ficheAppel(p, d) {
       errD.textContent = ''; var dd = {}; for (var k in entrees) dd[k] = entrees[k].value;
       api('POST', { action: 'piece_details', piece_id: p.id, details: dd }).then(function (r) { p.details = r.details; ficheAppel(p, d); }).catch(function (x) { errD.textContent = x.message; });
     } })]), errD]));
+}
+
+/* ---------- Enregistrement d'un appel de relance (bloc B, 20/12/2026 ; arbitrage de JFD du 19/12) ----------
+   Après vérification CNIL (l'interlocuteur doit être informé au moment de l'appel) : un bouton par lequel le collaborateur
+   CONFIRME avoir informé l'interlocuteur et obtenu son accord ; l'enregistrement ne démarre qu'au clic, jamais avant.
+   Le son n'est ni gardé ni envoyé à SUIVI : la reconnaissance vocale de Chrome (sur le poste si possible, comme COMMENTE)
+   produit un texte versé dans le compte rendu, à relire. Les adresses mail et numéros entendus sont proposés pour la fiche.
+   Micro du poste : appel passé en haut-parleur, au casque ou par Teams sur le poste. */
+var ENR = { rec: null, actif: false, local: false };
+function blocEnregistrement(cr, p, d) {
+  var SRk = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var sec = el('section', { classe: 'bloc' }, [el('h3', { texte: 'Enregistrer l’appel (facultatif)' })]);
+  if (!SRk) { sec.appendChild(el('p', { classe: 'sous', texte: 'Enregistrement indisponible dans ce navigateur : ouvrez SUIVI dans Chrome.' })); return sec; }
+  var accord = el('input', { type: 'checkbox', id: 'enr-accord' });
+  var bouton = el('button', { classe: 'bouton petit', texte: 'Démarrer l’enregistrement', disabled: 'disabled' });
+  var voy = el('span', { classe: 'sous', texte: '' });
+  var trouv = el('div', {});
+  accord.addEventListener('change', function () { if (accord.checked) bouton.removeAttribute('disabled'); else if (!ENR.actif) bouton.setAttribute('disabled', 'disabled'); });
+  function proposer() {
+    var t = cr.value, vus = {};
+    var mails = (t.match(/[A-Za-z0-9._%+-]+\s*(?:@|arobase)\s*[A-Za-z0-9.-]+\s*(?:\.|point)\s*[a-z]{2,}/gi) || []).map(function (m) { return m.replace(/\s*arobase\s*/i, '@').replace(/\s*point\s*/gi, '.').replace(/\s+/g, '').toLowerCase(); });
+    var tels = (t.match(/(?:\+33\s?|0)[1-9](?:[\s.-]?\d{2}){4}/g) || []).map(function (x) { return x.replace(/[^\d+]/g, ''); });
+    trouv.innerHTML = '';
+    mails.concat(tels).forEach(function (x) {
+      if (vus[x]) return; vus[x] = 1;
+      var estTel = x.indexOf('@') < 0;
+      trouv.appendChild(el('div', { classe: 'ligne' }, [el('span', { texte: (estTel ? 'Numéro entendu : ' : 'Adresse entendue : ') + x }),
+        el('button', { classe: 'bouton petit', texte: estTel ? 'Mettre en numéro de la fiche' : 'Mettre en contact du titulaire', onclick: function () {
+          var dd = {}; if (estTel) dd.telephone = x; else dd.titulaire_contact = x;
+          api('POST', { action: 'piece_details', piece_id: p.id, details: Object.assign({}, p.details || {}, dd) }).then(function (r) { p.details = r.details; voy.textContent = 'Reporté dans la fiche.'; }).catch(function (e) { voy.textContent = e.message; });
+        } })]));
+    });
+  }
+  function arreter() {
+    ENR.actif = false; try { ENR.rec && ENR.rec.stop(); } catch (e) {}
+    bouton.textContent = 'Démarrer l’enregistrement'; if (!accord.checked) bouton.setAttribute('disabled', 'disabled');
+    voy.textContent = 'Enregistrement arrêté : relisez le compte rendu avant « Appel fait ».'; proposer();
+  }
+  function lancer() {
+    var r = new SRk(); r.lang = 'fr-FR'; r.continuous = true; r.interimResults = false;
+    if (ENR.local) { try { r.processLocally = true; } catch (e) { ENR.local = false; } }
+    r.onresult = function (ev) {
+      for (var i = ev.resultIndex; i < ev.results.length; i++) if (ev.results[i].isFinal) {
+        var x = ev.results[i][0].transcript.trim(); if (!x) continue;
+        cr.value = (cr.value ? cr.value + (/[.!?]$/.test(cr.value.trim()) ? ' ' : '. ') : '[Appel enregistré avec l’accord de l’interlocuteur] ') + x.charAt(0).toUpperCase() + x.slice(1);
+      }
+    };
+    r.onerror = function (ev) { if (ev.error === 'not-allowed') { voy.textContent = 'Chrome refuse le micro : autorisez-le (icône à gauche de l’adresse).'; arreter(); } };
+    r.onend = function () { if (ENR.actif) setTimeout(function () { if (ENR.actif) lancer(); }, 250); };
+    ENR.rec = r; try { r.start(); } catch (e) {}
+  }
+  bouton.addEventListener('click', function () {
+    if (ENR.actif) return arreter();
+    if (!accord.checked) return;
+    ENR.actif = true; bouton.textContent = 'Arrêter l’enregistrement';
+    var o = { langs: ['fr-FR'], processLocally: true };
+    var verif = (typeof SRk.available === 'function') ? Promise.resolve(SRk.available(o)).catch(function () { return 'non'; }) : Promise.resolve('non');
+    verif.then(function (s) {
+      ENR.local = s === 'available';
+      voy.textContent = '● Enregistrement en cours — ' + (ENR.local ? 'transcription sur le poste' : 'transcription par les serveurs de Google') + ' ; le son n’est pas conservé.';
+      lancer();
+    });
+  });
+  sec.appendChild(el('label', { classe: 'case' }, [accord, el('span', { texte: ' J’ai prévenu mon interlocuteur que l’appel est enregistré, et il l’accepte.' })]));
+  sec.appendChild(el('div', { classe: 'ligne' }, [bouton, voy]));
+  sec.appendChild(trouv);
+  sec.appendChild(el('p', { classe: 'sous', texte: 'S’il refuse : ne cochez pas, rien n’est enregistré ; notez le compte rendu à la main. Le texte transcrit s’ajoute au compte rendu ci-dessous ; seul ce texte, relu, entre dans la chronologie.' }));
+  return sec;
 }
 
 /* ---------- Communes particulières (bloc B, lot 4, 20/12/2026) : remplies au fil de l'eau ---------- */
