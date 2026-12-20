@@ -73,6 +73,7 @@ function ligneMail(m) {
   return { texte: 'Mail déposé' + (de ? ' — de ' + de : '') + (d ? ', du ' + fr(d) : '') + ' : « ' + objet + ' »', jour: d };
 }
 
+const PREFIXE_NEGOCIE = 'Négocié : ';   // MONETA 3.32
 async function evenement(sql, id, nature, txt, jour) {
   await sql`INSERT INTO suivi_evenement (dossier_id, nature, texte, date_evt) VALUES (${id}, ${nature}, ${txt}, ${jour})`;
 }
@@ -318,6 +319,19 @@ async function traiter(req, res) {
     const b = (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body) || {};
     return res.json(await echeancesMoneta(db(), cal.aujourdhui(), b));
   }
+  // MONETA 3.32 (20/12/2026, arbitrage de JFD du 18/12) : les INSTRUCTIONS SUR LE NÉGOCIÉ notées dans SUIVI (chronologie,
+  // note commençant par « Négocié : ») sont lues par MONETA pour le dossier de l'acte en cours. Lecture seule, même clé MONETA_CLE.
+  if (req.method === 'GET' && (req.query || {}).action === 'negocie_moneta') {
+    if (!process.env.MONETA_CLE) return erreur(res, 503, 'Lecture non configurée (variable MONETA_CLE absente).');
+    if (!codeValide(req.headers['x-moneta-cle'], 'MONETA_CLE')) {
+      await new Promise(r => setTimeout(r, sqlInjecte ? 0 : 400));
+      return erreur(res, 401, 'Clé incorrecte.');
+    }
+    const did = +(req.query || {}).dossier;
+    if (!did) return erreur(res, 400, 'Dossier manquant.');
+    const notes = await db()`SELECT id, texte, date_evt FROM suivi_evenement WHERE dossier_id = ${did} AND nature = 'note' AND texte LIKE ${PREFIXE_NEGOCIE + '%'} ORDER BY date_evt, id LIMIT 200`;
+    return res.json({ notes: notes.map(versChaines).map(n => ({ ...n, texte: n.texte.slice(PREFIXE_NEGOCIE.length) })) });
+  }
   if (!process.env.SUIVI_CODE_ADMIN) return erreur(res, 503, 'Accès non configuré (variable SUIVI_CODE_ADMIN absente).');
   if (!codeValide(req.headers['x-suivi-code'])) {
     await new Promise(r => setTimeout(r, sqlInjecte ? 0 : 400));
@@ -518,7 +532,8 @@ async function traiter(req, res) {
     if (!txt) return erreur(res, 400, 'La note est vide.');
     const [d] = await sql`SELECT id FROM suivi_dossier WHERE id = ${id}`;
     if (!d) return erreur(res, 404, 'Dossier introuvable.');
-    await evenement(sql, id, 'note', txt, le);
+    // MONETA 3.32 : une instruction sur le négocié est une note marquée « Négocié : » (pas de nouvelle nature en base)
+    await evenement(sql, id, 'note', b.negocie ? (PREFIXE_NEGOCIE + txt).slice(0, 2000) : txt, le);
     return res.json({ ok: true });
   }
 
