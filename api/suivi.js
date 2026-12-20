@@ -249,6 +249,33 @@ async function dossiersMoneta(sql, jour) {
   }) };
 }
 
+async function echeancesMoneta(sql, jour, b) {
+  const id = +b.dossier_id, signee = date(b.signee_le), par = texte(b.par, 120) || 'MONETA';
+  const [d] = await sql`SELECT id, signature_prevue FROM suivi_dossier WHERE id = ${id}`;
+  if (!d) return { erreur: 'Dossier introuvable dans SUIVI.', inscrites: [] };
+  const deja = await sql`SELECT libelle, echeance FROM suivi_echeance WHERE dossier_id = ${id} AND faite_le IS NULL`;
+  const cle = (l, e) => l + '|' + e;
+  const existe = new Set(deja.map(x => { const v = versChaines(x); return cle(v.libelle, v.echeance); }));
+  const inscrites = [], doublons = [];
+  for (const x of (Array.isArray(b.echeances) ? b.echeances : []).slice(0, 8)) {
+    const lib = texte(x.libelle, 200), le = date(x.date);
+    if (!lib || !le) continue;
+    if (existe.has(cle(lib, le))) { doublons.push(lib); continue; }
+    await sql`INSERT INTO suivi_echeance (dossier_id, libelle, echeance) VALUES (${id}, ${lib}, ${le})`;
+    await evenement(sql, id, 'echeance', 'Échéance inscrite par MONETA pour le ' + fr(le) + ' : ' + lib, jour);
+    existe.add(cle(lib, le)); inscrites.push({ libelle: lib, date: le });
+  }
+  if (signee) await evenement(sql, id, 'note', 'Promesse signée le ' + fr(signee) + ' (déclarée dans MONETA par ' + par + ')', jour);
+  // la date butoir de réitération devient la signature prévue si le dossier n'en a pas
+  let signature_prevue = null;
+  const butoir = (b.echeances || []).find(x => /réitération/i.test(String(x.libelle || '')) && date(x.date));
+  if (butoir && !d.signature_prevue) {
+    await sql`UPDATE suivi_dossier SET signature_prevue = ${butoir.date} WHERE id = ${id}`;
+    signature_prevue = butoir.date;
+  }
+  return { inscrites, doublons, signature_prevue };
+}
+
 function versChaines(o) {
   const x = { ...o };
   for (const k of ['signature_prevue', 'signature_le', 'classe_le', 'echeance', 'fait_le', 'faite_le', 'date_evt', 'dernier_evt',
@@ -279,6 +306,17 @@ async function traiter(req, res) {
       return erreur(res, 401, 'Clé incorrecte.');
     }
     return res.json(await dossiersMoneta(db(), cal.aujourdhui()));
+  }
+  // MONETA (bloc C, 20/12/2026, arbitrage de JFD du 18/12) : à la SIGNATURE DE LA PROMESSE, MONETA inscrit les dates
+  // (prêt, levée d'option ou des conditions, date butoir de réitération) comme échéances du dossier, sans ressaisie.
+  if (req.method === 'POST' && (req.query || {}).action === 'echeances_moneta') {
+    if (!process.env.MONETA_CLE) return erreur(res, 503, 'Lecture non configurée (variable MONETA_CLE absente).');
+    if (!codeValide(req.headers['x-moneta-cle'], 'MONETA_CLE')) {
+      await new Promise(r => setTimeout(r, sqlInjecte ? 0 : 400));
+      return erreur(res, 401, 'Clé incorrecte.');
+    }
+    const b = (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body) || {};
+    return res.json(await echeancesMoneta(db(), cal.aujourdhui(), b));
   }
   if (!process.env.SUIVI_CODE_ADMIN) return erreur(res, 503, 'Accès non configuré (variable SUIVI_CODE_ADMIN absente).');
   if (!codeValide(req.headers['x-suivi-code'])) {
