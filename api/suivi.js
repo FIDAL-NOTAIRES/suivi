@@ -4,6 +4,7 @@
 // |piece_destinataire|reglage_robot (lot 2 : écran « Relances clients », sql/suivi-10.sql)
 // |piece_details|piece_appel (lot 3 : fiche de rappel de la DIA, sql/suivi-11.sql)
 // GET ?action=communes ; POST commune_enregistrer|commune_retirer (lot 4 : communes particulières, sql/suivi-12.sql)
+// POST reglage_assistante|piece_reponse_safer (lot 5 : permis, agence, SAFER, SRU, état civil ; assistante de l'équipe — pas de SQL)
 // GET  /api/suivi?action=etat|liste|dossier&id=…|collaborateurs|releves_repris|a_rattacher|propositions|propositions_reprises|arbitrages|arbitrages_repris
 // POST /api/suivi  { action: creer|modifier|etape|delai_reporter|importer_collaborateurs|note|rappel|rappel_fait|rappel_reporter|echeance|echeance_faite|echeance_retirer|deposer|supprimer|releves|mail_rattacher|mail_ignorer|propositions|proposition_ecarter|proposition_fusionner|arbitrages|arbitrage_repondre|arbitrage_appliquer, … }
 // Accès : en-tête x-suivi-code comparé à la variable SUIVI_CODE_ADMIN (JFD seul).
@@ -116,6 +117,10 @@ async function matin(sql, jour) {
   // Communes particulières (lot 4) : consultées avant toute relance d'urbanisme ; absentes si suivi-12.sql n'a pas été exécuté
   let communes = {};
   try { for (const c of await sql`SELECT * FROM suivi_commune`) communes[c.cle] = c; } catch (e) { communes = {}; }
+  // Assistante de l'équipe (lot 5) : reçoit les vérifications à faire dans le logiciel métier (SAFER, état civil)
+  let assistante = null;
+  try { const [r] = await sql`SELECT valeur FROM suivi_reglage WHERE cle = 'assistante'`; assistante = (r && r.valeur) || null; } catch (e) { assistante = null; }
+  const pourAssistante = assistante || '(assistante non réglée)';
   for (const l of lignes.map(versChaines)) {
     const dossier = { id: l.dossier_id, intitule: l.intitule, numero: l.numero, signature_prevue: l.signature_prevue, signature_le: l.signature_le };
     const s = P.situation(l, dossier, jour, cal.estOuvre), n = P.nature(l.nature);
@@ -129,6 +134,34 @@ async function matin(sql, jour) {
       if (cm && cm.titulaire_dpu) base.titulaire = cm.titulaire_dpu + (cm.titulaire_contact ? ' — ' + cm.titulaire_contact : '');
       base.fin_delai = P.finDelaiDIA((l.details || {}).recue_mairie_le);
       base.alerte_signature = !!(base.fin_delai && l.signature_prevue && l.signature_prevue <= base.fin_delai);
+    }
+    // Pièces de l'agence : indispensables pour signer ; ORANGE si elles manquent à l'approche de la signature
+    if (n.avantSignature && l.signature_prevue && !l.signature_le) {
+      const reste = Math.round((Date.parse(l.signature_prevue) - Date.parse(jour)) / 86400000);
+      if (reste >= 0 && reste < P.SEUIL_PROCHE) taches.push({ ...base, tache: 'alerte', orange: true,
+        texte: 'Pièce indispensable pour signer, toujours manquante : ' + base.piece + ' — signature prévue le ' + fr(l.signature_prevue) });
+    }
+    // Notification SRU : pas de relance ; une fois la fin du délai passée, vérifier l'absence de rétractation
+    if (n.sru) {
+      const pres = (l.details || {}).presentee_le;
+      base.fin_delai = P.finDelaiSRU(pres, cal.estOuvre);
+      if (base.fin_delai && jour > base.fin_delai) taches.push({ ...base, tache: 'sru',
+        texte: 'Délai de rétractation expiré le ' + fr(base.fin_delai) + ' : vérifier l’absence de rétractation, puis cocher « Reçue »' });
+      else if (base.fin_delai) enAttente.push(base);
+      continue;
+    }
+    if (s.etat === 'a_verifier' || (n.relance === 'safer' && s.verifier)) {
+      // vérification dans le logiciel métier, confiée à l'assistante
+      taches.push({ ...base, tache: 'verifier', pour: pourAssistante, mail_safer: s.mail_safer || null,
+        texte: n.relance === 'safer'
+          ? (s.mail_safer ? 'Mail de la SAFER reçu le ' + fr(s.mail_safer) + ' : ' : '') + 'vérifier dans le logiciel métier la réponse de la SAFER, puis indiquer « préemption » ou « pas de préemption »'
+          : 'Vérifier dans le logiciel métier l’arrivée de : ' + base.piece + ', puis cocher « Reçue »' });
+      if (s.etat !== 'a_relancer') continue;
+    }
+    if (n.relance === 'safer' && s.etat === 'a_relancer') {
+      taches.push({ ...base, tache: 'relance_safer', message: P.texteRelanceSafer(l, dossier),
+        texte: 'SAFER sans réponse enregistrée à ' + P.RELANCE_SAFER + ' jours : vérifier d’abord le logiciel métier, puis envoyer la relance préparée' });
+      continue;
     }
     if (s.etat === 'a_demander') {
       // pièce attendue, jamais demandée : la demande revient toujours au collaborateur (pièces payantes, état hypothécaire…)
@@ -148,10 +181,23 @@ async function matin(sql, jour) {
   // rangement par collaborateur
   const parCollab = {};
   for (const t of taches) {
-    const qui = t.collaborateurs.length ? t.collaborateurs : ['(aucun collaborateur désigné)'];
+    const qui = t.pour ? [t.pour] : (t.collaborateurs.length ? t.collaborateurs : ['(aucun collaborateur désigné)']);
     for (const a of qui) (parCollab[a] = parCollab[a] || []).push(t);
   }
-  return { aujourdhui: jour, jour_ouvre: ouvre, envois, taches, par_collaborateur: parCollab, en_attente: enAttente,
+  // Réponses SAFER enregistrées par l'assistante depuis 3 jours : retournées au collaborateur
+  const recentes = await sql`
+    SELECT p.id, p.dossier_id, p.recue_le, p.details, d.intitule, d.numero, d.etude, d.etude_relances
+    FROM suivi_piece p JOIN suivi_dossier d ON d.id = p.dossier_id
+    WHERE p.nature = 'safer' AND p.recue_le IS NOT NULL AND p.recue_le >= ${jour}::date - 3`;
+  for (const r of recentes.map(versChaines)) {
+    const rep = (r.details || {}).reponse_safer;
+    const collab = (r.etude_relances && r.etude_relances.length ? r.etude_relances : (r.etude || []).filter(a => !types.estPartagee(a)));
+    const t = { piece_id: r.id, dossier_id: r.dossier_id, intitule: r.intitule, numero: r.numero, nature: 'safer', collaborateurs: collab, tache: 'info',
+      orange: rep === 'preemption', texte: 'Réponse de la SAFER enregistrée le ' + fr(r.recue_le) + ' : ' + (rep === 'preemption' ? 'PRÉEMPTION' : 'pas de préemption') };
+    for (const a of (collab.length ? collab : ['(aucun collaborateur désigné)'])) (parCollab[a] = parCollab[a] || []).push(t);
+    taches.push(t);
+  }
+  return { aujourdhui: jour, jour_ouvre: ouvre, envois, taches, par_collaborateur: parCollab, en_attente: enAttente, assistante,
     boite_automate: false,   // pas encore créée (Septeo) : rien ne part seul ; les envois sont présentés pour mémoire
     rythme: { delai: P.DELAI, delai_proche: P.DELAI_PROCHE, seuil_proche: P.SEUIL_PROCHE } };
 }
@@ -593,6 +639,27 @@ async function traiter(req, res) {
   }
   if (action === 'commune_retirer') {
     await sql`DELETE FROM suivi_commune WHERE cle = ${String(b.cle || '')}`;
+    return res.json({ ok: true });
+  }
+  if (action === 'reglage_assistante') {
+    const a = adresses([b.adresse])[0] || null;
+    if (b.adresse && !a) return erreur(res, 400, 'Adresse de courriel illisible.');
+    if (a && !types.estEtude(a)) return erreur(res, 400, 'L’assistante doit avoir une adresse de l’étude.');
+    await sql`INSERT INTO suivi_reglage (cle, valeur) VALUES ('assistante', ${a})
+      ON CONFLICT (cle) DO UPDATE SET valeur = EXCLUDED.valeur, maj_le = now()`;
+    return res.json({ ok: true, assistante: a });
+  }
+  if (action === 'piece_reponse_safer') {
+    const pid = +b.piece_id, rep = b.reponse === 'preemption' ? 'preemption' : b.reponse === 'pas_de_preemption' ? 'pas_de_preemption' : null;
+    if (!rep) return erreur(res, 400, 'Indiquez « préemption » ou « pas de préemption ».');
+    const le = date(b.date) || jour;
+    if (le > jour) return erreur(res, 400, 'La date ne peut pas être dans le futur.');
+    const [x] = await sql`SELECT * FROM suivi_piece WHERE id = ${pid} AND nature = 'safer'`;
+    if (!x) return erreur(res, 404, 'Pièce SAFER introuvable.');
+    if (x.recue_le) return erreur(res, 409, 'Réponse déjà enregistrée.');
+    const d = { ...(x.details || {}), reponse_safer: rep };
+    await sql`UPDATE suivi_piece SET recue_le = ${le}, details = ${JSON.stringify(d)}::jsonb WHERE id = ${pid}`;
+    await evenement(sql, x.dossier_id, 'piece', 'Réponse de la SAFER (vérifiée dans le logiciel métier) le ' + fr(le) + ' : ' + (rep === 'preemption' ? 'PRÉEMPTION' : 'pas de préemption'), le);
     return res.json({ ok: true });
   }
   if (action === 'reglage_robot') {
