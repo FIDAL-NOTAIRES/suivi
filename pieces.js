@@ -12,6 +12,11 @@
    Rythme (20/12/2026, 15 h 05) : 1re relance 7 jours après la demande, puis tous les 7 jours ; 3 jours quand la
    signature prévue est à moins de 15 jours ; délai modifiable pièce par pièce.
    Le libellé de toute relance dit sans ambiguïté qu'il s'agit d'une relance d'une demande DÉJÀ formulée.
+   Complément du 20/12/2026 (vocal, ~16 h 30) : permis de construire et conformité (mairie) = relance seule, comme
+   l'urbanisme ; pièces de l'agence = relance seule, et ORANGE dans la liste du matin si elles manquent à l'approche de
+   la signature ; purge SAFER = vérification par l'ASSISTANTE dans le logiciel métier à 15 jours (ou dès un mail de la
+   SAFER), brouillon de relance pour le collaborateur à 18 jours ; notification SRU = pas de relance, fin du délai de
+   rétractation calculée ; état civil = pas de relance, vérification par l'assistante à 15 jours.
    Toutes les dates sont des chaînes « AAAA-MM-JJ ». */
 (function (racine) {
   'use strict';
@@ -30,6 +35,11 @@
     { id: 'titre', nom: 'Copie du titre de propriété', aupres: 'Confrère', relance: 'collab' },
     { id: 'observations', nom: 'Observations du confrère sur le projet d’acte', aupres: 'Confrère', relance: 'collab' },
     { id: 'etat_hypo', nom: 'État hypothécaire', aupres: 'Service de la publicité foncière', relance: 'aucune' },
+    { id: 'permis', nom: 'Copie du permis de construire, de la déclaration d’achèvement ou de la conformité', aupres: 'Mairie', relance: 'auto', commune: true },
+    { id: 'agence', nom: 'Pièce de l’agence (mandat, carte professionnelle)', aupres: 'Agence immobilière', relance: 'auto', avantSignature: true },
+    { id: 'safer', nom: 'Purge SAFER (réponse dans le logiciel métier)', aupres: 'SAFER', relance: 'safer' },
+    { id: 'sru', nom: 'Notification SRU (délai de rétractation)', aupres: 'Acquéreur', relance: 'aucune', sru: true },
+    { id: 'etat_civil', nom: 'Extrait d’acte de naissance ou d’état civil (logiciel métier)', aupres: 'Logiciel métier', relance: 'assistante' },
     { id: 'autre', nom: 'Autre pièce', aupres: '', relance: 'collab' }
   ];
   var PAR_ID = {}; NATURES.forEach(function (n) { PAR_ID[n.id] = n; });
@@ -40,8 +50,11 @@
     client: 'Message préparé, envoyé par le collaborateur',
     telephone: 'Relance par téléphone (collaborateur)',
     collab: 'Relance par le collaborateur',
-    aucune: 'Pas de relance'
+    aucune: 'Pas de relance',
+    assistante: 'Pas de relance ; vérification par l’assistante dans le logiciel métier à 15 jours',
+    safer: 'Vérification par l’assistante à 15 jours (ou dès un mail de la SAFER) ; relance préparée pour le collaborateur à 18 jours'
   };
+  var VERIF_ASSISTANTE = 15, RELANCE_SAFER = 18;
 
   var DELAI = 7, DELAI_PROCHE = 3, SEUIL_PROCHE = 15;
 
@@ -66,6 +79,19 @@
     if (p.recue_le) return { etat: 'recue', mode: n.relance };
     if (!p.demandee_le) return { etat: 'a_demander', mode: n.relance };
     if (n.relance === 'aucune') return { etat: 'sans_relance', mode: 'aucune' };
+    var age = jours(p.demandee_le, aujourdhui), ouvre = !estOuvre || estOuvre(aujourdhui);
+    if (n.relance === 'assistante') {
+      var pa = decaler(p.demandee_le, VERIF_ASSISTANTE);
+      return { etat: age >= VERIF_ASSISTANTE && ouvre ? 'a_verifier' : 'attente', prochaine: pa, mode: 'assistante', retard: age };
+    }
+    if (n.relance === 'safer') {
+      var mail = (p.details || {}).mail_safer_le;
+      var verif = (age >= VERIF_ASSISTANTE || !!mail) && ouvre;
+      var depuisS = p.derniere_relance || decaler(p.demandee_le, RELANCE_SAFER - DELAI);
+      var relS = age >= RELANCE_SAFER && ouvre && decaler(depuisS, DELAI) <= aujourdhui;
+      return { etat: relS ? 'a_relancer' : (verif ? 'a_verifier' : 'attente'), verifier: verif, mail_safer: mail || null,
+        prochaine: decaler(p.demandee_le, mail ? 0 : VERIF_ASSISTANTE), mode: 'safer', retard: age };
+    }
     var depuis = p.derniere_relance || p.demandee_le;
     var prochaine = decaler(depuis, delaiDe(p, dossier, aujourdhui));
     var due = prochaine <= aujourdhui && (!estOuvre || estOuvre(aujourdhui));
@@ -129,7 +155,8 @@
 
   /* Renseignements gardés pour une pièce (colonne details) : seules ces clés sont acceptées */
   var DETAILS = { commune: 'texte', recue_mairie_le: 'date', service: 'texte', telephone: 'texte', interlocuteur: 'texte', civilite: 'texte',
-    bien: 'texte', cadastre: 'texte', titulaire: 'texte', titulaire_contact: 'texte' };
+    bien: 'texte', cadastre: 'texte', titulaire: 'texte', titulaire_contact: 'texte',
+    presentee_le: 'date', mail_safer_le: 'date' };
 
   /* Fiche de rappel DIA : phrases dictées par JFD le 19/12/2026 (vocal), reprises telles quelles. */
   function ficheDIA(p, dossier, appelant) {
@@ -167,7 +194,28 @@
     return l.length ? l.join(' ') : null;
   }
 
+  /* Notification SRU (art. L271-1 CCH) : dix jours à compter du LENDEMAIN de la première présentation de la lettre ;
+     dernier jour un samedi, un dimanche ou un jour férié → premier jour ouvrable suivant (art. 642 CPC). */
+  function finDelaiSRU(presentee, estOuvre) {
+    if (!presentee) return null;
+    var fin = decaler(presentee, 10);
+    if (estOuvre) { var garde = 0; while (!estOuvre(fin) && garde++ < 10) fin = decaler(fin, 1); }
+    return fin;
+  }
+  /* Brouillon de relance à la SAFER (18 jours), préparé pour le collaborateur qui vérifie d'abord le logiciel métier */
+  function texteRelanceSafer(p, dossier) {
+    var ref = [dossier.numero, dossier.intitule].filter(Boolean).join(' — ');
+    return {
+      objet: 'RELANCE — notification du ' + fr(p.demandee_le) + ' — droit de préemption de la SAFER' + (ref ? ' — ' + ref : ''),
+      corps: 'Madame, Monsieur,\n\nNous revenons vers vous au sujet de notre notification du ' + fr(p.demandee_le) + (ref ? ', dossier ' + ref : '') + '.\n\n' +
+        'Il s’agit d’une RELANCE de cette notification déjà effectuée. Sauf erreur de notre part, nous n’avons pas encore reçu votre réponse. ' +
+        'Pourriez-vous nous indiquer si la SAFER entend exercer son droit de préemption ?\n\n' +
+        'Si vous nous avez répondu entre-temps, merci de ne pas tenir compte de ce message.\n\nBien cordialement,'
+    };
+  }
+
   var api = {
+    finDelaiSRU: finDelaiSRU, texteRelanceSafer: texteRelanceSafer, VERIF_ASSISTANTE: VERIF_ASSISTANTE, RELANCE_SAFER: RELANCE_SAFER,
     cleCommune: cleCommune, consigneUrbanisme: consigneUrbanisme,
     finDelaiDIA: finDelaiDIA, ficheDIA: ficheDIA, DETAILS: DETAILS,
     NATURES: NATURES, MODES: MODES, nature: nature, situation: situation, delaiDe: delaiDe, texteRelance: texteRelance, texteRelanceClient: texteRelanceClient,
