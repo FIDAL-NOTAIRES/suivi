@@ -1,0 +1,100 @@
+/* SUIVI — pièces attendues et relances (bloc B de la ronde de nuit).
+   Arbitrages de JFD, 19 et 20/12/2026 (relances pièce par pièce, liste arrêtée le 20/12 à 13 h 50) :
+   - rien n'est envoyé la nuit ; tous les envois partent à 7 h 30 (jamais un jour férié ni le week-end) ;
+   - pièces payantes (syndic, géomètre) : la DEMANDE est faite par le collaborateur, la RELANCE part seule ;
+     une demande de mise à jour d'une pièce déjà reçue est une DEMANDE (collaborateur) ;
+   - diagnostics, urbanisme, décompte de remboursement : relance seule ;
+   - pièces que seul le client peut fournir, offre de prêt : jamais de relance automatique ; le message est
+     préparé, le collaborateur le valide et l'envoie (écran « Relances clients ») ;
+   - DIA : relance au téléphone par le collaborateur (fiche de rappel) ;
+   - copie du titre au confrère, observations du confrère : relance par le collaborateur ;
+   - état hypothécaire : aucune relance (réponse automatique du service).
+   Rythme (20/12/2026, 15 h 05) : 1re relance 7 jours après la demande, puis tous les 7 jours ; 3 jours quand la
+   signature prévue est à moins de 15 jours ; délai modifiable pièce par pièce.
+   Le libellé de toute relance dit sans ambiguïté qu'il s'agit d'une relance d'une demande DÉJÀ formulée.
+   Toutes les dates sont des chaînes « AAAA-MM-JJ ». */
+(function (racine) {
+  'use strict';
+
+  /* relance : auto (part seule à 7 h 30) | client (message préparé, validé par le collaborateur)
+     | telephone (le collaborateur appelle, fiche de rappel) | collab (le collaborateur relance) | aucune */
+  var NATURES = [
+    { id: 'syndic', nom: 'Pièce du syndic (pré-état daté, état daté…)', aupres: 'Syndic', relance: 'auto', payante: true },
+    { id: 'geometre', nom: 'Géomètre (mesurage, bornage)', aupres: 'Géomètre', relance: 'auto', payante: true },
+    { id: 'diagnostics', nom: 'Diagnostics techniques', aupres: 'Diagnostiqueur ou vendeur', relance: 'auto' },
+    { id: 'urbanisme', nom: 'Certificat ou note de renseignements d’urbanisme', aupres: 'Mairie', relance: 'auto', commune: true },
+    { id: 'decompte', nom: 'Décompte de remboursement du prêt du vendeur', aupres: 'Banque du vendeur', relance: 'auto' },
+    { id: 'client', nom: 'Pièce à fournir par le client', aupres: 'Client', relance: 'client' },
+    { id: 'offre_pret', nom: 'Offre de prêt', aupres: 'Client acquéreur', relance: 'client' },
+    { id: 'dia', nom: 'Réponse à la DIA (droit de préemption)', aupres: 'Mairie', relance: 'telephone' },
+    { id: 'titre', nom: 'Copie du titre de propriété', aupres: 'Confrère', relance: 'collab' },
+    { id: 'observations', nom: 'Observations du confrère sur le projet d’acte', aupres: 'Confrère', relance: 'collab' },
+    { id: 'etat_hypo', nom: 'État hypothécaire', aupres: 'Service de la publicité foncière', relance: 'aucune' },
+    { id: 'autre', nom: 'Autre pièce', aupres: '', relance: 'collab' }
+  ];
+  var PAR_ID = {}; NATURES.forEach(function (n) { PAR_ID[n.id] = n; });
+  function nature(id) { return PAR_ID[id] || PAR_ID.autre; }
+
+  var MODES = {
+    auto: 'Relance envoyée seule à 7 h 30',
+    client: 'Message préparé, envoyé par le collaborateur',
+    telephone: 'Relance par téléphone (collaborateur)',
+    collab: 'Relance par le collaborateur',
+    aucune: 'Pas de relance'
+  };
+
+  var DELAI = 7, DELAI_PROCHE = 3, SEUIL_PROCHE = 15;
+
+  function versDate(s) { var p = s.split('-'); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])); }
+  function versChaine(d) { return d.toISOString().slice(0, 10); }
+  function decaler(s, n) { var d = versDate(s); d.setUTCDate(d.getUTCDate() + n); return versChaine(d); }
+  function jours(a, b) { return Math.round((versDate(b) - versDate(a)) / 86400000); }
+  function fr(s) { return s ? s.split('-').reverse().join('/') : ''; }
+
+  /* délai entre deux relances pour cette pièce, ce jour-là */
+  function delaiDe(p, dossier, aujourdhui) {
+    var sig = dossier && !dossier.signature_le && dossier.signature_prevue;
+    if (sig && jours(aujourdhui, sig) >= 0 && jours(aujourdhui, sig) < SEUIL_PROCHE) return DELAI_PROCHE;
+    return p.delai_jours > 0 ? p.delai_jours : DELAI;
+  }
+
+  /* État d'une pièce un jour donné.
+     estOuvre(s) : fonction du calendrier (pas de relance le week-end ni un jour férié).
+     Retour : { etat: recue|a_demander|attente|a_relancer|sans_relance, prochaine, mode, retard } */
+  function situation(p, dossier, aujourdhui, estOuvre) {
+    var n = nature(p.nature);
+    if (p.recue_le) return { etat: 'recue', mode: n.relance };
+    if (!p.demandee_le) return { etat: 'a_demander', mode: n.relance };
+    if (n.relance === 'aucune') return { etat: 'sans_relance', mode: 'aucune' };
+    var depuis = p.derniere_relance || p.demandee_le;
+    var prochaine = decaler(depuis, delaiDe(p, dossier, aujourdhui));
+    var due = prochaine <= aujourdhui && (!estOuvre || estOuvre(aujourdhui));
+    return { etat: due ? 'a_relancer' : 'attente', prochaine: prochaine, mode: n.relance, retard: jours(p.demandee_le, aujourdhui) };
+  }
+
+  /* Texte d'une relance envoyée seule (relances aux tiers) : objet et corps disent RELANCE et rappellent la date
+     de la demande, pour qu'elle ne soit jamais prise pour une nouvelle demande (payante). */
+  function texteRelance(p, dossier) {
+    var n = nature(p.nature), lib = p.libelle || n.nom;
+    var ref = [dossier.numero, dossier.intitule].filter(Boolean).join(' — ');
+    var rang = (p.nb_relances || 0) + 1;
+    return {
+      objet: 'RELANCE' + (rang > 1 ? ' n° ' + rang : '') + ' — demande déjà formulée le ' + fr(p.demandee_le) + ' — ' + lib + (ref ? ' — ' + ref : ''),
+      corps: 'Madame, Monsieur,\n\n' +
+        'Nous revenons vers vous au sujet de notre demande du ' + fr(p.demandee_le) + ' : ' + lib + (ref ? ', dossier ' + ref : '') + '.\n\n' +
+        'Il s’agit d’une RELANCE de cette demande déjà formulée, et non d’une nouvelle demande.' +
+        (n.payante ? ' Merci de ne pas la traiter comme une nouvelle commande.' : '') + '\n\n' +
+        'Sauf erreur de notre part, nous n’avons pas encore reçu ce document. Pourriez-vous nous indiquer où en est son traitement, ' +
+        'ou nous l’adresser si vous l’avez déjà établi ?\n\n' +
+        'Si vous l’avez adressé entre-temps, merci de ne pas tenir compte de ce message.\n\n' +
+        'Bien cordialement,'
+    };
+  }
+
+  var api = {
+    NATURES: NATURES, MODES: MODES, nature: nature, situation: situation, delaiDe: delaiDe, texteRelance: texteRelance,
+    DELAI: DELAI, DELAI_PROCHE: DELAI_PROCHE, SEUIL_PROCHE: SEUIL_PROCHE
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else racine.SuiviPieces = api;
+})(this);
