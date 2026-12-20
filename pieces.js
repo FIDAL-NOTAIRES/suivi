@@ -128,7 +128,7 @@
   function finDelaiDIA(recueParMairie) { return recueParMairie ? ajouterMois(recueParMairie, 2) : null; }
 
   /* Renseignements gardés pour une pièce (colonne details) : seules ces clés sont acceptées */
-  var DETAILS = { recue_mairie_le: 'date', service: 'texte', telephone: 'texte', interlocuteur: 'texte', civilite: 'texte',
+  var DETAILS = { commune: 'texte', recue_mairie_le: 'date', service: 'texte', telephone: 'texte', interlocuteur: 'texte', civilite: 'texte',
     bien: 'texte', cadastre: 'texte', titulaire: 'texte', titulaire_contact: 'texte' };
 
   /* Fiche de rappel DIA : phrases dictées par JFD le 19/12/2026 (vocal), reprises telles quelles. */
@@ -148,7 +148,27 @@
     };
   }
 
+  /* Communes particulières (lot 4, 20/12/2026) : clé de rapprochement d'un nom de commune
+     (« Saint-Ouen-sur-Seine » = « saint ouen sur seine » = « ST OUEN SUR SEINE ») ; le département écrit
+     entre parenthèses est gardé, pour distinguer les homonymes (« Saint-Denis (93) »). */
+  function cleCommune(nom) {
+    var s = String(nom || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ').trim();
+    s = s.replace(/^st /, 'saint ').replace(/ st /g, ' saint ').replace(/^ste /, 'sainte ').replace(/ ste /g, ' sainte ');
+    return s;
+  }
+  /* Ce que la commune change à la relance d'urbanisme : null si rien */
+  function consigneUrbanisme(c) {
+    if (!c) return null;
+    var l = [];
+    if (c.sans_cu) l.push('Pas de certificat d’urbanisme dans cette commune : notes de renseignements à aller chercher sur internet' + (c.nru_lien ? ' (' + c.nru_lien + ')' : '') + '.');
+    if (c.urba_en_ligne) l.push('Demande et relance EN LIGNE seulement' + (c.urba_lien ? ' (' + c.urba_lien + ')' : '') + ' : pas de relance par courriel.');
+    if (c.remarque) l.push(c.remarque);
+    return l.length ? l.join(' ') : null;
+  }
+
   var api = {
+    cleCommune: cleCommune, consigneUrbanisme: consigneUrbanisme,
     finDelaiDIA: finDelaiDIA, ficheDIA: ficheDIA, DETAILS: DETAILS,
     NATURES: NATURES, MODES: MODES, nature: nature, situation: situation, delaiDe: delaiDe, texteRelance: texteRelance, texteRelanceClient: texteRelanceClient,
     DELAI: DELAI, DELAI_PROCHE: DELAI_PROCHE, SEUIL_PROCHE: SEUIL_PROCHE
