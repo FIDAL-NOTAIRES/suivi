@@ -91,8 +91,33 @@
     };
   }
 
+  /* Relance d'un CLIENT (19/12/2026) : jamais envoyée seule ; préparée ici, relue et envoyée par le collaborateur,
+     depuis son Outlook, avec sa signature. Ton humain : le temps gagné sert la relation client.
+     pieces : les pièces manquantes de ce client dans ce dossier (un seul message). */
+  function texteRelanceClient(pieces, dossier) {
+    var ref = dossier.intitule || '';
+    var noms = pieces.map(function (p) { return p.libelle || nature(p.nature).nom; });
+    var plus = pieces.length > 1;
+    var depuis = pieces.map(function (p) { return p.demandee_le; }).filter(Boolean).sort()[0];
+    var liste = plus ? noms.map(function (n) { return '- ' + n; }).join('\n') : noms[0];
+    return {
+      objet: (dossier.numero ? dossier.numero + ' — ' : '') + ref + ' — ' + (plus ? 'documents en attente' : noms[0]),
+      corps: 'Bonjour,\n\n' +
+        'Je me permets de revenir vers vous au sujet de votre dossier' + (ref ? ' « ' + ref + ' »' : '') + '.\n\n' +
+        (plus ? 'Pour avancer, il nous manque encore les documents suivants' + (depuis ? ' (notre demande du ' + fr(depuis) + ')' : '') + ' :\n' + liste + '\n\n'
+              : 'Pour avancer, il nous manque encore un document : ' + liste + (depuis ? ' (notre demande du ' + fr(depuis) + ')' : '') + '.\n\n') +
+        'Pourriez-vous nous ' + (plus ? 'les ' : 'l’') + 'adresser dès que possible, en réponse à ce message ? ' +
+        'Si vous rencontrez la moindre difficulté pour ' + (plus ? 'les ' : 'l’') + 'obtenir, n’hésitez pas à m’appeler : nous trouverons une solution ensemble.\n\n' +
+        'Si vous nous ' + (plus ? 'les ' : 'l’') + 'avez adressé' + (plus ? 's' : '') + ' entre-temps, merci de ne pas tenir compte de ce message.\n\n' +
+        'Bien cordialement,',
+      telephone: 'Bonjour Madame / Monsieur, [votre nom], de FIDAL Notaires. Je vous appelle au sujet de votre dossier' + (ref ? ' « ' + ref + ' »' : '') + '. ' +
+        'Il nous manque encore ' + (plus ? 'quelques documents : ' + noms.join(', ') : 'un document : ' + noms[0]) + '. ' +
+        'Est-ce que vous pensez pouvoir nous ' + (plus ? 'les ' : 'l’') + 'adresser rapidement ? Y a-t-il une difficulté pour ' + (plus ? 'les ' : 'l’') + 'obtenir, sur laquelle je peux vous aider ?'
+    };
+  }
+
   var api = {
-    NATURES: NATURES, MODES: MODES, nature: nature, situation: situation, delaiDe: delaiDe, texteRelance: texteRelance,
+    NATURES: NATURES, MODES: MODES, nature: nature, situation: situation, delaiDe: delaiDe, texteRelance: texteRelance, texteRelanceClient: texteRelanceClient,
     DELAI: DELAI, DELAI_PROCHE: DELAI_PROCHE, SEUIL_PROCHE: SEUIL_PROCHE
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
