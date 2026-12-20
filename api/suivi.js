@@ -1,6 +1,7 @@
 // SUIVI — fonction serveur unique (lot 1, bloc « Étude », lot « pont 1 » : reprise des relevés de mails déposés dans le Drive ;
 // 20/12/2026 : pièces attendues et liste du matin, bloc B de la ronde de nuit — voir pieces.js et sql/suivi-9.sql).
-// Pièces : GET ?action=matin ; POST piece_ajouter|piece_demandee|piece_relancee|piece_recue|piece_modifier|piece_retirer
+// Pièces : GET ?action=matin|relances_clients ; POST piece_ajouter|piece_demandee|piece_relancee|piece_recue|piece_modifier|piece_retirer
+// |piece_destinataire|reglage_robot (lot 2 : écran « Relances clients », sql/suivi-10.sql)
 // GET  /api/suivi?action=etat|liste|dossier&id=…|collaborateurs|releves_repris|a_rattacher|propositions|propositions_reprises|arbitrages|arbitrages_repris
 // POST /api/suivi  { action: creer|modifier|etape|delai_reporter|importer_collaborateurs|note|rappel|rappel_fait|rappel_reporter|echeance|echeance_faite|echeance_retirer|deposer|supprimer|releves|mail_rattacher|mail_ignorer|propositions|proposition_ecarter|proposition_fusionner|arbitrages|arbitrage_repondre|arbitrage_appliquer, … }
 // Accès : en-tête x-suivi-code comparé à la variable SUIVI_CODE_ADMIN (JFD seul).
@@ -138,6 +139,36 @@ async function matin(sql, jour) {
     rythme: { delai: P.DELAI, delai_proche: P.DELAI_PROCHE, seuil_proche: P.SEUIL_PROCHE } };
 }
 
+// Relances clients (lot 2, 20/12/2026) : pièces « client » arrivées à échéance de relance, regroupées par dossier et
+// par adresse du client ; le message est préparé, le collaborateur le relit et l'envoie lui-même depuis Outlook.
+// L'écran sert aussi le week-end (le collaborateur agit à la main) : l'échéance ne tient pas compte des jours ouvrés.
+async function relancesClients(sql, jour) {
+  const lignes = await sql`
+    SELECT p.*, d.intitule, d.numero, d.signature_prevue, d.signature_le, d.adresses, d.etude, d.etude_relances
+    FROM suivi_piece p JOIN suivi_dossier d ON d.id = p.dossier_id
+    WHERE p.recue_le IS NULL AND p.demandee_le IS NOT NULL AND d.signature_le IS NULL AND d.etape NOT IN ('abandonne', 'clos')
+      AND (d.classe_le IS NULL OR d.classe_le > ${jour})
+    ORDER BY d.intitule, p.id`;
+  const fiches = {};
+  for (const l of lignes.map(versChaines)) {
+    const n = P.nature(l.nature);
+    if (n.relance !== 'client') continue;
+    const dossier = { id: l.dossier_id, intitule: l.intitule, numero: l.numero, signature_prevue: l.signature_prevue, signature_le: l.signature_le };
+    const s = P.situation(l, dossier, jour, null);
+    if (s.etat !== 'a_relancer') continue;
+    const cle = l.dossier_id + '|' + (l.destinataire || '');
+    if (!fiches[cle]) fiches[cle] = { dossier, destinataire: l.destinataire || null, adresses_dossier: l.adresses || [],
+      collaborateurs: (l.etude_relances && l.etude_relances.length ? l.etude_relances : (l.etude || []).filter(a => !types.estPartagee(a))), pieces: [] };
+    fiches[cle].pieces.push({ id: l.id, nature: n.id, piece: l.libelle || n.nom, libelle: l.libelle, demandee_le: l.demandee_le,
+      nb_relances: l.nb_relances, derniere_relance: l.derniere_relance, retard: s.retard });
+  }
+  const liste = Object.values(fiches).map(f => ({ ...f, message: P.texteRelanceClient(f.pieces.map(p => ({ ...p })), f.dossier) }));
+  let robot = null;
+  const [r] = await sql`SELECT valeur FROM suivi_reglage WHERE cle = 'robot'`;
+  if (r) robot = r.valeur || null;
+  return { aujourdhui: jour, fiches: liste, robot };
+}
+
 function versChaines(o) {
   const x = { ...o };
   for (const k of ['signature_prevue', 'signature_le', 'classe_le', 'echeance', 'fait_le', 'faite_le', 'date_evt', 'dernier_evt',
@@ -217,6 +248,11 @@ async function traiter(req, res) {
   if (req.method === 'GET' && action === 'matin') {
     try { return res.json(await matin(sql, jour)); }
     catch (e) { if (/suivi_piece/.test(String(e && e.message))) return erreur(res, 503, 'Table des pièces absente : exécutez sql/suivi-9.sql dans Neon.'); throw e; }
+  }
+  // Écran « Relances clients » (lot 2) : une fiche par client (dossier + adresse), message préparé
+  if (req.method === 'GET' && action === 'relances_clients') {
+    try { return res.json(await relancesClients(sql, jour)); }
+    catch (e) { if (/suivi_piece|suivi_reglage|destinataire/.test(String(e && e.message))) return erreur(res, 503, 'Tables absentes : exécutez sql/suivi-9.sql puis sql/suivi-10.sql dans Neon.'); throw e; }
   }
   if (req.method === 'GET' && action === 'collaborateurs') {
     const liste = await sql`SELECT adresse, nom, prenom, site, importe_le FROM suivi_collaborateur ORDER BY nom, prenom`;
@@ -466,6 +502,23 @@ async function traiter(req, res) {
       await evenement(sql, p.dossier_id, 'piece', 'Pièce retirée de la liste : ' + nom, jour);
     }
     return res.json({ ok: true });
+  }
+
+  if (action === 'piece_destinataire') {
+    const ids = (Array.isArray(b.pieces) ? b.pieces : []).map(Number).filter(n => n > 0).slice(0, 50);
+    const a = adresses([b.destinataire])[0] || null;
+    if (!ids.length) return erreur(res, 400, 'Aucune pièce désignée.');
+    if (b.destinataire && !a) return erreur(res, 400, 'Adresse de courriel illisible.');
+    if (a && types.estEtude(a)) return erreur(res, 400, 'Cette adresse est celle de l’étude, pas celle du client.');
+    await sql`UPDATE suivi_piece SET destinataire = ${a} WHERE id = ANY(${ids}) AND recue_le IS NULL`;
+    return res.json({ ok: true, destinataire: a });
+  }
+  if (action === 'reglage_robot') {
+    const a = adresses([b.adresse])[0] || null;
+    if (b.adresse && !a) return erreur(res, 400, 'Adresse de courriel illisible.');
+    await sql`INSERT INTO suivi_reglage (cle, valeur) VALUES ('robot', ${a})
+      ON CONFLICT (cle) DO UPDATE SET valeur = EXCLUDED.valeur, maj_le = now()`;
+    return res.json({ ok: true, robot: a });
   }
 
   // Pont provisoire : reprise d'un lot de fiches lues dans le Drive par la page
