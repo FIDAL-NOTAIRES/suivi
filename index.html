@@ -262,6 +262,7 @@ textarea{min-height:60px;resize:vertical}
 .pave-appel{border-left:3px solid var(--jaune);padding:4px 12px;margin:10px 0}.pave-appel h4{margin:0 0 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--gris)}.pave-appel p{margin:0;font-size:15px;line-height:1.5}.pave-appel.objection{border-left-color:var(--bord)}
 .liste-communes li{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.liste-communes li>span:first-child{flex:1}
 .case{flex-wrap:nowrap;align-items:flex-start}.case input{width:auto;flex:none;margin-top:3px}
+.fort-orange{color:#FFB667;font-weight:700}
 .message-relance{white-space:pre-wrap;font-size:12.5px;background:rgba(255,255,255,.04);border:1px solid var(--bord);padding:10px;margin:8px 0}
 .petits{display:flex;gap:6px}
 form.fiche label{display:block;margin-top:10px;font-size:13.5px;color:var(--gris)}
@@ -1427,11 +1428,14 @@ function ouvrir(id) {
 var PP = window.SuiviPieces;
 function libelleSituation(p, d) {
   var s = PP.situation(p, d, etat.aujourdhui, C.estOuvre), n = PP.nature(p.nature);
-  if (s.etat === 'recue') return { texte: 'Reçue le ' + fr(p.recue_le), classe: 'piece-recue' };
+  if (s.etat === 'recue') return { texte: (n.id === 'safer' ? 'Réponse le ' : n.sru ? 'Délai purgé le ' : 'Reçue le ') + fr(p.recue_le), classe: 'piece-recue' };
   if (s.etat === 'a_demander') return { texte: 'Pas encore demandée', classe: 'echu' };
-  var dem = 'Demandée le ' + fr(p.demandee_le) + (p.nb_relances ? ' · ' + pluriel(p.nb_relances, 'relance') + ', la dernière le ' + fr(p.derniere_relance) : '');
+  var dem = (n.id === 'safer' || n.sru ? 'Notifiée le ' : 'Demandée le ') + fr(p.demandee_le) + (p.nb_relances ? ' · ' + pluriel(p.nb_relances, 'relance') + ', la dernière le ' + fr(p.derniere_relance) : '');
   if (s.etat === 'sans_relance') return { texte: dem, classe: '' };
   if (s.etat === 'a_relancer') return { texte: dem + ' · à relancer aujourd’hui', classe: 'rouge-fort' };
+  if (s.etat === 'a_verifier') return { texte: dem + ' · à vérifier dans le logiciel métier (assistante)', classe: 'echu' };
+  if (n.sru) return { texte: dem, classe: '' };
+  if (s.mode === 'assistante' || s.mode === 'safer') return { texte: dem + ' · vérification le ' + fr(s.prochaine), classe: '' };
   return { texte: dem + ' · prochaine relance le ' + fr(s.prochaine), classe: '' };
 }
 function pieceAction(action, piece, id, extra) {
@@ -1461,9 +1465,21 @@ function blocPieces(d, pieces) {
   ouvertes.forEach(function (p) {
     var n = PP.nature(p.nature), s = libelleSituation(p, d);
     var boutons = [];
-    if (!p.demandee_le) boutons.push(el('button', { classe: 'bouton petit', texte: 'Demandée', onclick: function () { var j = demanderDate('Date de la demande'); if (j) pieceAction('piece_demandee', p, d.id, { date: j }); } }));
-    else if (n.relance !== 'aucune') boutons.push(el('button', { classe: 'bouton petit', texte: 'Relancée', title: 'Inscrire une relance faite', onclick: function () { var j = demanderDate('Date de la relance'); if (j) pieceAction('piece_relancee', p, d.id, { date: j }); } }));
-    boutons.push(el('button', { classe: 'bouton petit fort', texte: 'Reçue', onclick: function () { var j = demanderDate('Date de réception'); if (j) pieceAction('piece_recue', p, d.id, { date: j }); } }));
+    if (!p.demandee_le) boutons.push(el('button', { classe: 'bouton petit', texte: n.id === 'safer' || n.sru ? 'Notifiée' : 'Demandée', onclick: function () { var j = demanderDate(n.id === 'safer' || n.sru ? 'Date de la notification' : 'Date de la demande'); if (j) pieceAction('piece_demandee', p, d.id, { date: j }); } }));
+    else if (n.id === 'safer') {
+      if (!(p.details || {}).mail_safer_le) boutons.push(el('button', { classe: 'bouton petit', texte: 'Mail de la SAFER reçu', title: 'La SAFER annonce sa réponse : l’assistante va la consulter dans le logiciel métier', onclick: function () {
+        api('POST', { action: 'piece_details', piece_id: p.id, details: { mail_safer_le: etat.aujourdhui } }).then(function () { return ouvrir(d.id); }).catch(alerte); } }));
+      boutons.push(el('button', { classe: 'bouton petit', texte: 'Relancée', onclick: function () { var j = demanderDate('Date de la relance'); if (j) pieceAction('piece_relancee', p, d.id, { date: j }); } }));
+    }
+    else if (n.sru) boutons.push(el('button', { classe: 'bouton petit', texte: '1re présentation', title: 'Date de la première présentation de la lettre (ou de l’envoi AR24 accepté)', onclick: function () {
+      var j = demanderDate('Date de la première présentation de la notification'); if (j) api('POST', { action: 'piece_details', piece_id: p.id, details: { presentee_le: j } }).then(function () { return ouvrir(d.id); }).catch(alerte); } }));
+    else if (n.relance !== 'aucune' && n.relance !== 'assistante') boutons.push(el('button', { classe: 'bouton petit', texte: 'Relancée', title: 'Inscrire une relance faite', onclick: function () { var j = demanderDate('Date de la relance'); if (j) pieceAction('piece_relancee', p, d.id, { date: j }); } }));
+    if (n.id === 'safer') boutons.push(el('button', { classe: 'bouton petit fort', texte: 'Réponse SAFER', onclick: function () {
+      var r = window.prompt('Réponse de la SAFER, vérifiée dans le logiciel métier :\n1 = pas de préemption\n2 = PRÉEMPTION', '');
+      if (r === null) return; r = r.trim(); if (r !== '1' && r !== '2') return window.alert('Tapez 1 ou 2.');
+      var j = demanderDate('Date de la réponse'); if (!j) return;
+      api('POST', { action: 'piece_reponse_safer', piece_id: p.id, reponse: r === '2' ? 'preemption' : 'pas_de_preemption', date: j }).then(function () { return ouvrir(d.id); }).catch(alerte); } }));
+    else boutons.push(el('button', { classe: 'bouton petit fort', texte: n.sru ? 'Délai purgé' : 'Reçue', onclick: function () { var j = demanderDate(n.sru ? 'Date de fin du délai (absence de rétractation vérifiée)' : 'Date de réception'); if (j) pieceAction('piece_recue', p, d.id, { date: j }); } }));
     if (n.id === 'dia') boutons.unshift(el('button', { classe: 'bouton petit', texte: 'Fiche d’appel', onclick: function () { ficheAppel(p, d); } }));
     boutons.push(el('button', { classe: 'bouton petit', texte: '⋯', title: 'Modifier ou retirer', 'aria-label': 'Modifier ou retirer la pièce', onclick: function () { modifierPiece(p, d); } }));
     ul.appendChild(el('li', {}, [
@@ -1472,6 +1488,10 @@ function blocPieces(d, pieces) {
         el('br'), el('span', { classe: s.classe, texte: s.texte }),
         el('br'), el('span', { classe: 'mode-relance', texte: PP.MODES[n.relance] + (p.delai_jours ? ' · tous les ' + p.delai_jours + ' jours' : '') }),
         n.id === 'dia' ? delaiDIA(p, d) : null,
+        n.sru && p.demandee_le && !p.recue_le ? (function () { var f = PP.finDelaiSRU((p.details || {}).presentee_le, C.estOuvre);
+          return el('span', { classe: f ? 'mode-relance' : 'echu', texte: f ? ' · 1re présentation le ' + fr(p.details.presentee_le) + ', fin du délai de rétractation le ' + fr(f) : ' · date de 1re présentation à indiquer' }); })() : null,
+        n.id === 'safer' && (p.details || {}).mail_safer_le && !p.recue_le ? el('span', { classe: 'echu', texte: ' · mail de la SAFER reçu le ' + fr(p.details.mail_safer_le) + ' : à consulter dans le logiciel métier' }) : null,
+        n.id === 'safer' && p.recue_le && (p.details || {}).reponse_safer ? el('span', { classe: p.details.reponse_safer === 'preemption' ? 'rouge-fort' : 'mode-relance', texte: ' · ' + (p.details.reponse_safer === 'preemption' ? 'PRÉEMPTION' : 'pas de préemption') }) : null,
         (p.details || {}).commune ? el('span', { classe: 'mode-relance', texte: ' · commune : ' + p.details.commune }) : null,
         p.commune_particuliere && (n.commune || n.id === 'dia') ? el('div', { classe: 'echu', texte: 'Commune particulière : ' + (n.commune ? (PP.consigneUrbanisme(p.commune_particuliere) || '') : (p.commune_particuliere.titulaire_dpu ? 'préemption tenue par ' + p.commune_particuliere.titulaire_dpu : (p.commune_particuliere.remarque || ''))) }) : null
       ]),
@@ -1538,7 +1558,7 @@ function ouvrirMatin() {
     if (!j.jour_ouvre) v.appendChild(el('p', { classe: 'fete', texte: 'Jour non ouvré : aucune relance ne part aujourd’hui, rien n’est envoyé.' }));
     v.appendChild(el('p', { classe: 'sous', texte: 'Rien n’est envoyé la nuit : tout part à 7 h 30. Tant que la boîte automate n’est pas créée, rien ne part seul : les relances ci-dessous sont à envoyer à la main, puis à marquer « Envoyée ».' }));
 
-    var nom = function (a) { return a.charAt(0) === '(' ? a : nomEtude(a); };
+    var nom = function (a) { return a.charAt(0) === '(' ? a : nomEtude(a) + (a === j.assistante ? ' (assistante)' : ''); };
     var collabs = Object.keys(j.par_collaborateur).sort(function (a, b) { return nom(a).localeCompare(nom(b), 'fr'); });
     var sec1 = el('section', { classe: 'bloc' }, [el('h3', { texte: 'Liste de chaque collaborateur (' + j.taches.length + ')' })]);
     if (!collabs.length) sec1.appendChild(el('p', { classe: 'sous', texte: 'Rien à faire ce matin.' }));
@@ -1548,12 +1568,14 @@ function ouvrirMatin() {
         ul.appendChild(el('li', {}, [
           el('span', { classe: 'd', texte: t.numero || '' }),
           el('span', {}, [el('button', { classe: 'lien', texte: t.intitule, onclick: function () { ouvrir(t.dossier_id); } }), el('br'),
-            el('span', { classe: t.tache === 'demander' ? 'echu' : '', texte: t.texte }),
+            el('span', { classe: t.orange ? 'echu fort-orange' : (t.tache === 'demander' ? 'echu' : ''), texte: t.texte }),
             t.demandee_le ? el('span', { classe: 'sous-ligne', texte: ' — demandée le ' + fr(t.demandee_le) + (t.nb_relances ? ', ' + pluriel(t.nb_relances, 'relance') : '') }) : null,
             t.tache === 'relance_client' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Voir le message', onclick: function () { ouvrirRelancesClients(); } }) : null,
             t.tache === 'telephone' && t.nature === 'dia' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Fiche d’appel', onclick: function () { ouvrirFicheAppel(t.dossier_id, t.piece_id); } }) : null,
             t.alerte_signature ? el('div', { classe: 'rouge-fort', texte: 'Fin du délai de préemption le ' + fr(t.fin_delai) + ' : signature prévue avant !' }) : null,
             t.consigne ? el('div', { classe: 'echu', texte: t.consigne }) : null,
+            t.tache === 'relance_safer' && t.message ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Préparer le mail', onclick: function () { window.location.href = lienCourriel('', t.message.objet, t.message.corps, null); } }) : null,
+            t.tache === 'verifier' || t.tache === 'sru' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Ouvrir le dossier', onclick: function () { ouvrir(t.dossier_id); } }) : null,
             t.titulaire ? el('div', { classe: 'sous-ligne', texte: 'Préemption tenue par : ' + t.titulaire }) : null])
         ]));
       });
@@ -1575,6 +1597,15 @@ function ouvrirMatin() {
       ]));
     });
     v.appendChild(sec2);
+
+    var selA = el('select', { 'aria-label': 'Assistante de l’équipe' }, [el('option', { value: '', texte: '— aucune —' })]);
+    (etat.collaborateurs || []).forEach(function (c) { var o = el('option', { value: c.adresse, texte: nomEtude(c.adresse) }); if (c.adresse === j.assistante) o.selected = true; selA.appendChild(o); });
+    if (j.assistante && !(etat.collaborateurs || []).some(function (c) { return c.adresse === j.assistante; })) selA.appendChild(el('option', { value: j.assistante, texte: j.assistante, selected: true }));
+    var errA = el('div', { classe: 'erreur' });
+    v.appendChild(el('section', { classe: 'bloc' }, [el('h3', { texte: 'Réglage : assistante de l’équipe' }),
+      el('p', { classe: 'sous', texte: 'Elle reçoit les vérifications à faire dans le logiciel métier : réponse de la SAFER, arrivée des pièces d’état civil.' }),
+      el('div', { classe: 'ligne' }, [selA, el('button', { classe: 'bouton petit', texte: 'Enregistrer', onclick: function () {
+        errA.textContent = ''; api('POST', { action: 'reglage_assistante', adresse: selA.value }).then(ouvrirMatin).catch(function (x) { errA.textContent = x.message; }); } })]), errA]));
 
     v.appendChild(el('section', { classe: 'bloc' }, [el('h3', { texte: 'Synthèse du notaire' }),
       el('p', { classe: 'sous', texte: pluriel(j.taches.length, 'tâche') + ' pour les collaborateurs, ' + pluriel(j.envois.length, 'relance automatique', 'relances automatiques') + ', ' +
