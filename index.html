@@ -238,7 +238,7 @@ footer .enveloppe{display:flex;gap:18px;align-items:center;justify-content:space
 .bloc{border-top:1px solid #1E3650;padding-top:14px;margin-top:14px}
 .bloc h3{font-size:17px;margin-bottom:8px}
 .ligne{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
-.volet input[type=text],.volet input[type=email],.volet input[type=date],.volet select,.volet textarea{
+.volet input[type=text],.volet input[type=email],.volet input[type=date],.volet input[type=url],.volet input[type=tel],.volet select,.volet textarea{
   width:100%;padding:8px 10px;background:rgba(255,255,255,.06);border:1px solid var(--bord);border-radius:2px;outline:none;color:var(--texte)}
 .volet input:focus,.volet select:focus,.volet textarea:focus{border-color:var(--jaune)}
 .volet select option{background:#0C1F33}
@@ -260,6 +260,8 @@ textarea{min-height:60px;resize:vertical}
 .fiche-client input,.fiche-client textarea{width:100%}
 .volet a[href^="tel:"]{color:var(--cyan);font-weight:600}
 .pave-appel{border-left:3px solid var(--jaune);padding:4px 12px;margin:10px 0}.pave-appel h4{margin:0 0 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--gris)}.pave-appel p{margin:0;font-size:15px;line-height:1.5}.pave-appel.objection{border-left-color:var(--bord)}
+.liste-communes li{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.liste-communes li>span:first-child{flex:1}
+.case{flex-wrap:nowrap;align-items:flex-start}.case input{width:auto;flex:none;margin-top:3px}
 .message-relance{white-space:pre-wrap;font-size:12.5px;background:rgba(255,255,255,.04);border:1px solid var(--bord);padding:10px;margin:8px 0}
 .petits{display:flex;gap:6px}
 form.fiche label{display:block;margin-top:10px;font-size:13.5px;color:var(--gris)}
@@ -462,7 +464,7 @@ dialog .boutons{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
       <span><i style="background:var(--rouge)"></i>Signature ou échéance dépassée</span>
       <span id="compte-dossiers"></span>
     </div>
-    <span><button class="lien" id="voir-collaborateurs">Collaborateurs (<span id="n-collab">0</span>)</button> · <button class="lien" id="voir-classes">Signés, abandonnés et clos (<span id="n-classes">0</span>)</button></span>
+    <span><button class="lien" id="voir-collaborateurs">Collaborateurs (<span id="n-collab">0</span>)</button> · <button class="lien" id="voir-communes">Communes particulières (<span id="n-communes">0</span>)</button> · <button class="lien" id="voir-classes">Signés, abandonnés et clos (<span id="n-classes">0</span>)</button></span>
   </div></footer>
 </div>
 
@@ -588,6 +590,7 @@ function nomEtude(a) {
 }
 function demarrer() {
   chargerCollaborateurs();
+  chargerCommunes().then(listeCommunesDatalist);
   return api('GET', { action: 'etat' }).then(function (j) {
     etat.aujourdhui = j.aujourdhui; etat.motifs = j.motifs_abandon; etat.motifsCloture = j.motifs_cloture || ['Simple demande de renseignement']; etat.libellesEcheance = j.libelles_echeance || []; etat.jour = j;
     $('ecran-acces').classList.add('cache'); $('appli').classList.remove('cache');
@@ -1468,7 +1471,9 @@ function blocPieces(d, pieces) {
         el('b', { texte: p.libelle || n.nom }), p.aupres ? el('span', { classe: 'sous-ligne', texte: ' — ' + p.aupres }) : null,
         el('br'), el('span', { classe: s.classe, texte: s.texte }),
         el('br'), el('span', { classe: 'mode-relance', texte: PP.MODES[n.relance] + (p.delai_jours ? ' · tous les ' + p.delai_jours + ' jours' : '') }),
-        n.id === 'dia' ? delaiDIA(p, d) : null
+        n.id === 'dia' ? delaiDIA(p, d) : null,
+        (p.details || {}).commune ? el('span', { classe: 'mode-relance', texte: ' · commune : ' + p.details.commune }) : null,
+        p.commune_particuliere && (n.commune || n.id === 'dia') ? el('div', { classe: 'echu', texte: 'Commune particulière : ' + (n.commune ? (PP.consigneUrbanisme(p.commune_particuliere) || '') : (p.commune_particuliere.titulaire_dpu ? 'préemption tenue par ' + p.commune_particuliere.titulaire_dpu : (p.commune_particuliere.remarque || ''))) }) : null
       ]),
       el('span', { classe: 'petits' }, boutons)
     ]));
@@ -1486,21 +1491,25 @@ function blocPieces(d, pieces) {
   var lib = el('input', { type: 'text', maxlength: '200', placeholder: 'Précision (ex. : état daté, mesurage Carrez)', 'aria-label': 'Précision' });
   var aupres = el('input', { type: 'text', maxlength: '200', placeholder: 'Demandée à', 'aria-label': 'Demandée à' });
   var dem = el('input', { type: 'date', 'aria-label': 'Demandée le', style: 'max-width:170px', max: etat.aujourdhui });
+  var commune = el('input', { type: 'text', maxlength: '120', placeholder: 'Commune du bien', 'aria-label': 'Commune du bien', list: 'dl-communes', classe: 'cache' });
   var regle = el('p', { classe: 'sous' });
   function majRegle() {
     var n = PP.nature(sel.value); aupres.placeholder = 'Demandée à' + (n.aupres ? ' (' + n.aupres + ')' : '');
+    commune.classList.toggle('cache', !(n.commune || n.id === 'dia'));
     regle.textContent = PP.MODES[n.relance] + '.' + (n.payante ? ' Pièce payante : la demande est faite par le collaborateur.' : '') +
-      (n.commune ? ' Commune particulière à vérifier avant la relance (module à venir).' : '');
+      (n.commune ? ' La commune est consultée avant chaque relance (communes particulières).' : '');
   }
   sel.addEventListener('change', majRegle); majRegle();
   var err = el('div', { classe: 'erreur' });
   sec.appendChild(el('div', { classe: 'ligne' }, [sel]));
   sec.appendChild(el('div', { classe: 'ligne' }, [lib]));
   sec.appendChild(el('div', { classe: 'ligne' }, [aupres]));
+  sec.appendChild(el('div', { classe: 'ligne' }, [commune]));
   sec.appendChild(el('div', { classe: 'ligne' }, [el('label', { classe: 'sous', texte: 'Demandée le (vide : pas encore demandée) ' }), dem,
     el('button', { classe: 'bouton petit', texte: 'Ajouter la pièce', onclick: function () {
       err.textContent = '';
       api('POST', { action: 'piece_ajouter', id: d.id, nature: sel.value, libelle: lib.value, aupres: aupres.value, demandee_le: dem.value })
+        .then(function (r) { if (!commune.classList.contains('cache') && commune.value.trim()) return api('POST', { action: 'piece_details', piece_id: r.piece.id, details: { commune: commune.value } }); })
         .then(function () { return ouvrir(d.id); }).catch(function (x) { err.textContent = x.message; });
     } })]));
   sec.appendChild(regle); sec.appendChild(err);
@@ -1508,7 +1517,7 @@ function blocPieces(d, pieces) {
   return sec;
 }
 function modifierPiece(p, d) {
-  var choix = window.prompt('Pièce « ' + (p.libelle || PP.nature(p.nature).nom) + ' »\n\n1 = modifier la précision\n2 = modifier « demandée à »\n3 = rythme propre (jours entre deux relances)\n4 = nouvelle demande (mise à jour de la pièce)\n5 = retirer de la liste', '');
+  var choix = window.prompt('Pièce « ' + (p.libelle || PP.nature(p.nature).nom) + ' »\n\n1 = modifier la précision\n2 = modifier « demandée à »\n3 = rythme propre (jours entre deux relances)\n4 = nouvelle demande (mise à jour de la pièce)\n5 = retirer de la liste\n6 = commune du bien', '');
   if (!choix) return;
   var m = { libelle: p.libelle || '', aupres: p.aupres || '', delai_jours: p.delai_jours || '' };
   if (choix.trim() === '1') { var v = window.prompt('Précision', m.libelle); if (v === null) return; m.libelle = v; }
@@ -1516,6 +1525,8 @@ function modifierPiece(p, d) {
   else if (choix.trim() === '3') { var x = window.prompt('Nombre de jours entre deux relances (vide = ' + PP.DELAI + ')', m.delai_jours); if (x === null) return; m.delai_jours = x.trim(); }
   else if (choix.trim() === '4') { var j = demanderDate('Date de la nouvelle demande'); if (j) pieceAction('piece_demandee', p, d.id, { date: j }); return; }
   else if (choix.trim() === '5') { if (window.confirm('Retirer cette pièce de la liste ?')) pieceAction('piece_retirer', p, d.id); return; }
+  else if (choix.trim() === '6') { var cm = window.prompt('Commune du bien (ajoutez le département pour un homonyme : « Saint-Denis (93) »)', (p.details || {}).commune || ''); if (cm === null) return;
+    api('POST', { action: 'piece_details', piece_id: p.id, details: { commune: cm } }).then(function () { return ouvrir(d.id); }).catch(alerte); return; }
   else return;
   pieceAction('piece_modifier', p, d.id, m);
 }
@@ -1541,7 +1552,9 @@ function ouvrirMatin() {
             t.demandee_le ? el('span', { classe: 'sous-ligne', texte: ' — demandée le ' + fr(t.demandee_le) + (t.nb_relances ? ', ' + pluriel(t.nb_relances, 'relance') : '') }) : null,
             t.tache === 'relance_client' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Voir le message', onclick: function () { ouvrirRelancesClients(); } }) : null,
             t.tache === 'telephone' && t.nature === 'dia' ? el('button', { classe: 'bouton petit', style: 'margin-left:8px', texte: 'Fiche d’appel', onclick: function () { ouvrirFicheAppel(t.dossier_id, t.piece_id); } }) : null,
-            t.alerte_signature ? el('div', { classe: 'rouge-fort', texte: 'Fin du délai de préemption le ' + fr(t.fin_delai) + ' : signature prévue avant !' }) : null])
+            t.alerte_signature ? el('div', { classe: 'rouge-fort', texte: 'Fin du délai de préemption le ' + fr(t.fin_delai) + ' : signature prévue avant !' }) : null,
+            t.consigne ? el('div', { classe: 'echu', texte: t.consigne }) : null,
+            t.titulaire ? el('div', { classe: 'sous-ligne', texte: 'Préemption tenue par : ' + t.titulaire }) : null])
         ]));
       });
       sec1.appendChild(el('details', { open: '' }, [el('summary', { texte: nom(a) + ' (' + l.length + ')' }), ul]));
@@ -1554,6 +1567,7 @@ function ouvrirMatin() {
       var pre = el('pre', { classe: 'message-relance', texte: 'Objet : ' + e.message.objet + '\n\n' + e.message.corps });
       sec2.appendChild(el('details', {}, [
         el('summary', { texte: (e.numero ? e.numero + ' · ' : '') + e.intitule + ' — ' + e.piece + (e.aupres ? ' (' + e.aupres + ')' : '') }),
+        e.consigne ? el('p', { classe: 'echu', texte: e.consigne }) : null,
         pre,
         el('div', { classe: 'ligne' }, [el('button', { classe: 'bouton petit', texte: 'Envoyée', title: 'Inscrire la relance comme faite aujourd’hui', onclick: function () {
           pieceAction('piece_relancee', { id: e.piece_id }, null, { date: j.aujourdhui }).then(ouvrirMatin);
@@ -1669,6 +1683,7 @@ function ficheAppel(p, d) {
     tete.appendChild(el('p', { classe: 'sous', texte: 'Délai calculé à compter de la réception en mairie (art. L213-2 C. urb.). Une demande de pièces ou de visite le suspend : à vérifier si la mairie en a fait une.' }));
   }
   if (det.titulaire) tete.appendChild(el('p', { texte: 'Titulaire du droit de préemption : ' + det.titulaire + (det.titulaire_contact ? ' — ' + det.titulaire_contact : '') }));
+  else if (p.commune_particuliere && p.commune_particuliere.titulaire_dpu) tete.appendChild(el('p', { classe: 'echu', texte: 'Titulaire du droit de préemption (communes particulières) : ' + p.commune_particuliere.titulaire_dpu + (p.commune_particuliere.titulaire_contact ? ' — ' + p.commune_particuliere.titulaire_contact : '') + '. Pour l’appel seulement : la DIA part toujours à la mairie.' }));
   v.appendChild(tete);
 
   // le déroulé de l'appel
@@ -1701,13 +1716,14 @@ function ficheAppel(p, d) {
   ]));
 
   // renseignements à garder
-  var champs = [['recue_mairie_le', 'Reçue en mairie le', 'date'], ['service', 'Service', 'text'], ['telephone', 'Numéro', 'tel'], ['civilite', 'Madame ou Monsieur', 'text'],
+  var champs = [['commune', 'Commune du bien', 'text'], ['recue_mairie_le', 'Reçue en mairie le', 'date'], ['service', 'Service', 'text'], ['telephone', 'Numéro', 'tel'], ['civilite', 'Madame ou Monsieur', 'text'],
     ['interlocuteur', 'Nom de l’interlocuteur', 'text'], ['bien', 'Adresse du bien', 'text'], ['cadastre', 'Références cadastrales', 'text'],
     ['titulaire', 'Titulaire du droit de préemption, s’il n’est pas la commune', 'text'], ['titulaire_contact', 'Contact chez ce titulaire', 'text']];
   var form = el('div', {});
   var entrees = {};
   champs.forEach(function (c) {
     var i = el('input', { type: c[2], 'aria-label': c[1], placeholder: c[1], value: det[c[0]] || '' });
+    if (c[0] === 'commune') i.setAttribute('list', 'dl-communes');
     if (c[2] === 'date') i.max = etat.aujourdhui;
     entrees[c[0]] = i;
     form.appendChild(el('div', { classe: 'ligne' }, [el('label', { classe: 'sous', texte: c[1], style: 'min-width:150px' }), i]));
@@ -1718,6 +1734,69 @@ function ficheAppel(p, d) {
       errD.textContent = ''; var dd = {}; for (var k in entrees) dd[k] = entrees[k].value;
       api('POST', { action: 'piece_details', piece_id: p.id, details: dd }).then(function (r) { p.details = r.details; ficheAppel(p, d); }).catch(function (x) { errD.textContent = x.message; });
     } })]), errD]));
+}
+
+/* ---------- Communes particulières (bloc B, lot 4, 20/12/2026) : remplies au fil de l'eau ---------- */
+function chargerCommunes() {
+  return api('GET', { action: 'communes' }).then(function (j) { etat.communes = j.communes || []; var n = $('n-communes'); if (n) n.textContent = etat.communes.length; return etat.communes; })
+    .catch(function () { etat.communes = etat.communes || []; return etat.communes; });
+}
+function listeCommunesDatalist() {
+  var dl = $('dl-communes');
+  if (!dl) { dl = el('datalist', { id: 'dl-communes' }); document.body.appendChild(dl); }
+  dl.textContent = '';
+  (etat.communes || []).forEach(function (c) { dl.appendChild(el('option', { value: c.nom })); });
+}
+function ouvrirCommunes(choisie) {
+  return chargerCommunes().then(function (liste) {
+    var v = enteteVolet('Communes particulières');
+    v.appendChild(el('p', { classe: 'sous', texte: 'Communes où la relance d’urbanisme ne se fait pas comme ailleurs, ou dont le droit de préemption est tenu par un autre organisme. La liste se remplit au fil de l’eau : signalez une commune dès que vous la rencontrez. Elle est consultée avant toute relance d’urbanisme.' }));
+    var ul = el('ul', { classe: 'chrono liste-communes' });
+    liste.forEach(function (c) {
+      var traits = [];
+      if (c.urba_en_ligne) traits.push('demande en ligne seulement');
+      if (c.sans_cu) traits.push('pas de CU, notes de renseignements sur internet');
+      if (c.titulaire_dpu) traits.push('préemption : ' + c.titulaire_dpu);
+      ul.appendChild(el('li', {}, [
+        el('span', {}, [el('b', { texte: c.nom + (c.code_postal ? ' (' + c.code_postal + ')' : '') }), el('br'), el('span', { classe: 'sous-ligne', texte: traits.join(' · ') || (c.remarque || '') })]),
+        el('span', { classe: 'petits' }, [el('button', { classe: 'bouton petit', texte: 'Modifier', onclick: function () { ouvrirCommunes(c); } })])
+      ]));
+    });
+    v.appendChild(el('section', { classe: 'bloc' }, [el('h3', { texte: liste.length ? pluriel(liste.length, 'commune inscrite', 'communes inscrites') : 'Aucune commune inscrite pour l’instant' }), liste.length ? ul : null]));
+
+    var c = choisie || {};
+    function champ(lib, type, val, attrs) { var i = el('input', Object.assign({ type: type, 'aria-label': lib, placeholder: lib }, attrs || {})); if (type === 'checkbox') i.checked = !!val; else i.value = val || ''; return i; }
+    var f = {
+      nom: champ('Nom de la commune', 'text', c.nom),
+      code_postal: champ('Code postal', 'text', c.code_postal, { inputmode: 'numeric', maxlength: '5', style: 'max-width:120px' }),
+      urba_en_ligne: champ('', 'checkbox', c.urba_en_ligne), urba_lien: champ('Lien du service en ligne (https://…)', 'url', c.urba_lien),
+      sans_cu: champ('', 'checkbox', c.sans_cu), nru_lien: champ('Lien des notes de renseignements (https://…)', 'url', c.nru_lien),
+      titulaire_dpu: champ('Titulaire du droit de préemption, s’il n’est pas la commune', 'text', c.titulaire_dpu),
+      titulaire_contact: champ('Coordonnées de ce titulaire (service, téléphone, courriel)', 'text', c.titulaire_contact),
+      remarque: champ('Remarque', 'text', c.remarque), signale_par: champ('Signalée par', 'text', c.signale_par)
+    };
+    var err = el('div', { classe: 'erreur' });
+    v.appendChild(el('section', { classe: 'bloc' }, [
+      el('h3', { texte: choisie ? 'Modifier ' + c.nom : 'Signaler une commune' }),
+      el('div', { classe: 'ligne' }, [f.nom]), el('p', { classe: 'sous', texte: 'Pour une commune qui a des homonymes, ajoutez le département : « Saint-Denis (93) ». Écrivez-la ensuite de la même façon sur les pièces.' }), el('div', { classe: 'ligne' }, [f.code_postal]),
+      el('label', { classe: 'ligne case' }, [f.urba_en_ligne, ' Demande d’urbanisme acceptée seulement en ligne']), el('div', { classe: 'ligne' }, [f.urba_lien]),
+      el('label', { classe: 'ligne case' }, [f.sans_cu, ' Pas de certificat d’urbanisme : notes de renseignements à aller chercher sur internet']), el('div', { classe: 'ligne' }, [f.nru_lien]),
+      el('div', { classe: 'ligne' }, [f.titulaire_dpu]), el('div', { classe: 'ligne' }, [f.titulaire_contact]),
+      el('p', { classe: 'sous', texte: 'Ces coordonnées servent seulement à l’appel de relance : la DIA part toujours à la mairie.' }),
+      el('div', { classe: 'ligne' }, [f.remarque]), el('div', { classe: 'ligne' }, [f.signale_par]),
+      el('div', { classe: 'ligne' }, [
+        el('button', { classe: 'bouton fort petit', texte: 'Enregistrer', onclick: function () {
+          err.textContent = ''; var d = { action: 'commune_enregistrer' };
+          for (var k in f) d[k] = f[k].type === 'checkbox' ? f[k].checked : f[k].value;
+          api('POST', d).then(function () { return ouvrirCommunes(); }).catch(function (x) { err.textContent = x.message; });
+        } }),
+        choisie ? el('button', { classe: 'bouton danger petit', texte: 'Retirer', onclick: function () {
+          if (window.confirm('Retirer ' + c.nom + ' de la liste ?')) api('POST', { action: 'commune_retirer', cle: c.cle }).then(function () { return ouvrirCommunes(); }).catch(alerte);
+        } }) : null
+      ]), err
+    ]));
+    listeCommunesDatalist();
+  });
 }
 
 /* ---------- Échéances datées tirées de l'acte ---------- */
@@ -1891,6 +1970,7 @@ function formulaire(d, prop) {
 $('nouveau').addEventListener('click', function () { nouveauDossier(null); });
 $('matin').addEventListener('click', function () { ouvrirMatin(); });
 $('relances-clients').addEventListener('click', function () { ouvrirRelancesClients(); });
+$('voir-communes').addEventListener('click', function () { ouvrirCommunes(); });
 
 /* ---------- Mail glissé : lecture sur le poste et préremplissage ---------- */
 var chargementMsg = null;
