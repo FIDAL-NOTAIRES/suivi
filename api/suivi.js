@@ -4,6 +4,7 @@
 // |piece_destinataire|reglage_robot (lot 2 : écran « Relances clients », sql/suivi-10.sql)
 // |piece_details|piece_appel (lot 3 : fiche de rappel de la DIA, sql/suivi-11.sql)
 // GET ?action=communes ; POST commune_enregistrer|commune_retirer (lot 4 : communes particulières, sql/suivi-12.sql)
+// GET ?action=dossiers_moneta (clé MONETA_CLE, lecture seule, pour les actes en cours de MONETA)
 // POST reglage_assistante|piece_reponse_safer (lot 5 : permis, agence, SAFER, SRU, état civil ; assistante de l'équipe — pas de SQL)
 // GET  /api/suivi?action=etat|liste|dossier&id=…|collaborateurs|releves_repris|a_rattacher|propositions|propositions_reprises|arbitrages|arbitrages_repris
 // POST /api/suivi  { action: creer|modifier|etape|delai_reporter|importer_collaborateurs|note|rappel|rappel_fait|rappel_reporter|echeance|echeance_faite|echeance_retirer|deposer|supprimer|releves|mail_rattacher|mail_ignorer|propositions|proposition_ecarter|proposition_fusionner|arbitrages|arbitrage_repondre|arbitrage_appliquer, … }
@@ -232,6 +233,22 @@ async function relancesClients(sql, jour) {
   return { aujourdhui: jour, fiches: liste, robot };
 }
 
+// Dossiers en cours vus par MONETA : numéro, intitulé, notaire (JFD) et collaborateurs (bloc « Étude ») avec leurs noms
+async function dossiersMoneta(sql, jour) {
+  const ds = await sql`SELECT id, numero, intitule, etape, etude, etude_relances FROM suivi_dossier
+    WHERE signature_le IS NULL AND etape NOT IN ('abandonne', 'clos') AND (classe_le IS NULL OR classe_le > ${jour})
+    ORDER BY intitule LIMIT 500`;
+  const collab = {};
+  for (const c of await sql`SELECT adresse, nom, prenom FROM suivi_collaborateur`) collab[String(c.adresse).toLowerCase()] = c;
+  const personne = (a, role) => { const c = collab[String(a).toLowerCase()] || {}; return { adresse: a, prenom: c.prenom || '', nom: c.nom || '', role }; };
+  const notaire = personne(types.MOI, 'notaire');
+  if (!notaire.nom) { notaire.prenom = 'Jean-François'; notaire.nom = 'Dumetz'; }
+  return { dossiers: ds.map(d => {
+    const etude = (d.etude_relances && d.etude_relances.length ? d.etude_relances : (d.etude || []).filter(a => !types.estPartagee(a))).slice(0, 2);
+    return { id: d.id, numero: d.numero, intitule: d.intitule, etape: d.etape, membres: [notaire].concat(etude.map(a => personne(a, 'collaborateur'))) };
+  }) };
+}
+
 function versChaines(o) {
   const x = { ...o };
   for (const k of ['signature_prevue', 'signature_le', 'classe_le', 'echeance', 'fait_le', 'faite_le', 'date_evt', 'dernier_evt',
@@ -252,6 +269,16 @@ async function traiter(req, res) {
       return erreur(res, 401, 'Clé de lecture incorrecte.');
     }
     return res.json(await arb.pourClaude(db(), (req.query || {}).depuis));
+  }
+  // MONETA (bloc C, 20/12/2026) : lecture seule des dossiers en cours, pour rattacher un acte en cours à son dossier ;
+  // clé partagée MONETA_CLE posée sur les deux projets, distincte du code de JFD. Rien d'autre n'est lisible avec elle.
+  if (req.method === 'GET' && (req.query || {}).action === 'dossiers_moneta') {
+    if (!process.env.MONETA_CLE) return erreur(res, 503, 'Lecture non configurée (variable MONETA_CLE absente).');
+    if (!codeValide(req.headers['x-moneta-cle'], 'MONETA_CLE')) {
+      await new Promise(r => setTimeout(r, sqlInjecte ? 0 : 400));
+      return erreur(res, 401, 'Clé incorrecte.');
+    }
+    return res.json(await dossiersMoneta(db(), cal.aujourdhui()));
   }
   if (!process.env.SUIVI_CODE_ADMIN) return erreur(res, 503, 'Accès non configuré (variable SUIVI_CODE_ADMIN absente).');
   if (!codeValide(req.headers['x-suivi-code'])) {
