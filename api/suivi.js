@@ -2,6 +2,7 @@
 // 20/12/2026 : pièces attendues et liste du matin, bloc B de la ronde de nuit — voir pieces.js et sql/suivi-9.sql).
 // Pièces : GET ?action=matin|relances_clients ; POST piece_ajouter|piece_demandee|piece_relancee|piece_recue|piece_modifier|piece_retirer
 // |piece_destinataire|reglage_robot (lot 2 : écran « Relances clients », sql/suivi-10.sql)
+// |piece_details|piece_appel (lot 3 : fiche de rappel de la DIA, sql/suivi-11.sql)
 // GET  /api/suivi?action=etat|liste|dossier&id=…|collaborateurs|releves_repris|a_rattacher|propositions|propositions_reprises|arbitrages|arbitrages_repris
 // POST /api/suivi  { action: creer|modifier|etape|delai_reporter|importer_collaborateurs|note|rappel|rappel_fait|rappel_reporter|echeance|echeance_faite|echeance_retirer|deposer|supprimer|releves|mail_rattacher|mail_ignorer|propositions|proposition_ecarter|proposition_fusionner|arbitrages|arbitrage_repondre|arbitrage_appliquer, … }
 // Accès : en-tête x-suivi-code comparé à la variable SUIVI_CODE_ADMIN (JFD seul).
@@ -118,6 +119,11 @@ async function matin(sql, jour) {
     const base = { piece_id: l.id, dossier_id: l.dossier_id, intitule: l.intitule, numero: l.numero, nature: n.id, piece: l.libelle || n.nom,
       aupres: l.aupres, demandee_le: l.demandee_le, nb_relances: l.nb_relances, derniere_relance: l.derniere_relance,
       signature_prevue: l.signature_prevue, collaborateurs: collab, prochaine: s.prochaine || null, mode: s.mode };
+    // DIA : fin du délai de deux mois, et alerte si la signature prévue tombe avant (lot 3)
+    if (n.id === 'dia') {
+      base.fin_delai = P.finDelaiDIA((l.details || {}).recue_mairie_le);
+      base.alerte_signature = !!(base.fin_delai && l.signature_prevue && l.signature_prevue <= base.fin_delai);
+    }
     if (s.etat === 'a_demander') {
       // pièce attendue, jamais demandée : la demande revient toujours au collaborateur (pièces payantes, état hypothécaire…)
       taches.push({ ...base, tache: 'demander', texte: 'Demander : ' + base.piece + (l.aupres ? ' (' + l.aupres + ')' : '') });
@@ -512,6 +518,34 @@ async function traiter(req, res) {
     if (a && types.estEtude(a)) return erreur(res, 400, 'Cette adresse est celle de l’étude, pas celle du client.');
     await sql`UPDATE suivi_piece SET destinataire = ${a} WHERE id = ANY(${ids}) AND recue_le IS NULL`;
     return res.json({ ok: true, destinataire: a });
+  }
+  // Lot 3 : renseignements d'une pièce (DIA) et appel de relance fait, avec son compte rendu
+  if (action === 'piece_details') {
+    const pid = +b.piece_id, recu = b.details && typeof b.details === 'object' ? b.details : {};
+    const [x] = await sql`SELECT details FROM suivi_piece WHERE id = ${pid}`;
+    if (!x) return erreur(res, 404, 'Pièce introuvable.');
+    const d = { ...(x.details || {}) };
+    for (const [k, genre] of Object.entries(P.DETAILS)) {
+      if (!(k in recu)) continue;
+      const v = genre === 'date' ? date(recu[k]) : texte(recu[k], 300);
+      if (genre === 'date' && recu[k] && !v) return erreur(res, 400, 'Date illisible.');
+      if (genre === 'date' && v && v > jour) return erreur(res, 400, 'La date ne peut pas être dans le futur.');
+      if (v) d[k] = v; else delete d[k];
+    }
+    await sql`UPDATE suivi_piece SET details = ${JSON.stringify(d)}::jsonb WHERE id = ${pid}`;
+    return res.json({ ok: true, details: d });
+  }
+  if (action === 'piece_appel') {
+    const pid = +b.piece_id, cr = texte(b.compte_rendu, 2000);
+    const [x] = await sql`SELECT * FROM suivi_piece WHERE id = ${pid}`;
+    if (!x) return erreur(res, 404, 'Pièce introuvable.');
+    const p = versChaines(x), nom = p.libelle || P.nature(p.nature).nom;
+    if (p.recue_le) return erreur(res, 409, 'Pièce déjà reçue.');
+    if (!p.demandee_le) return erreur(res, 409, 'Cette pièce n’a pas encore été demandée : il n’y a rien à relancer.');
+    if (!cr) return erreur(res, 400, 'Notez en une ligne ce qui a été dit (même « pas de réponse »).');
+    await sql`UPDATE suivi_piece SET derniere_relance = ${jour}, nb_relances = nb_relances + 1 WHERE id = ${pid}`;
+    await evenement(sql, p.dossier_id, 'piece', 'Appel de relance n° ' + ((p.nb_relances || 0) + 1) + ' le ' + fr(jour) + ' : ' + nom + ' — ' + cr, jour);
+    return res.json({ ok: true });
   }
   if (action === 'reglage_robot') {
     const a = adresses([b.adresse])[0] || null;
