@@ -116,7 +116,40 @@
     };
   }
 
+  /* DIA (lot 3, 20/12/2026) — délai de réponse : deux mois à compter de la RÉCEPTION de la déclaration par la mairie
+     (art. L213-2 et R213-7 C. urb., vérifiés sur Légifrance) ; une demande de pièces ou de visite le SUSPEND
+     (à la reprise : le reliquat, ou un mois s'il restait moins d'un mois). Le calcul ci-dessous ne connaît pas les suspensions. */
+  function ajouterMois(s, n) {
+    var p = s.split('-'), a = +p[0], m = +p[1] - 1 + n, j = +p[2];
+    a += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+    var dernier = new Date(Date.UTC(a, m + 1, 0)).getUTCDate();
+    return versChaine(new Date(Date.UTC(a, m, Math.min(j, dernier))));
+  }
+  function finDelaiDIA(recueParMairie) { return recueParMairie ? ajouterMois(recueParMairie, 2) : null; }
+
+  /* Renseignements gardés pour une pièce (colonne details) : seules ces clés sont acceptées */
+  var DETAILS = { recue_mairie_le: 'date', service: 'texte', telephone: 'texte', interlocuteur: 'texte', civilite: 'texte',
+    bien: 'texte', cadastre: 'texte', titulaire: 'texte', titulaire_contact: 'texte' };
+
+  /* Fiche de rappel DIA : phrases dictées par JFD le 19/12/2026 (vocal), reprises telles quelles. */
+  function ficheDIA(p, dossier, appelant) {
+    var d = p.details || {}, envoi = p.demandee_le, recue = d.recue_mairie_le;
+    var civ = d.civilite || 'Madame / Monsieur';
+    return {
+      fin_delai: finDelaiDIA(recue),
+      ouverture: 'Bonjour ' + civ + (d.interlocuteur ? ' ' + d.interlocuteur : '') + ', ' + (appelant || '[votre nom]') + ', de FIDAL Notaires. ' +
+        'Je me permets de vous contacter au sujet d’une déclaration d’intention d’aliéner qui porte sur un bien compris dans le périmètre de votre commune. ' +
+        'J’aurais aimé m’assurer avec vous que vous l’avez bien reçue, et voir avec vous où en était son traitement. ' +
+        'Est-ce que je peux vous donner l’adresse du bien, ou ses références cadastrales ?',
+      objection_date: 'C’était une lettre recommandée, partie le ' + (envoi ? fr(envoi) : '[date d’envoi]') + ', et qui est arrivée chez vous le ' + (recue ? fr(recue) : '[date de réception]') + '.',
+      objection_intercommunalite: 'Très bien. Est-ce que vous auriez, s’il vous plaît, les coordonnées mail ou téléphoniques de la personne ou du service qui s’en occupe ?',
+      si_refus: 'Bon, c’est bien noté. Est-ce que vous pouvez me redonner le nom de l’entité ou de la communauté de communes qui est titulaire du droit de préemption ?',
+      apres_refus: 'Ensuite : chercher le standard de cette entité et l’appeler pour obtenir l’adresse mail de la personne qui traite la DIA. Ne pas insister auprès de la mairie.'
+    };
+  }
+
   var api = {
+    finDelaiDIA: finDelaiDIA, ficheDIA: ficheDIA, DETAILS: DETAILS,
     NATURES: NATURES, MODES: MODES, nature: nature, situation: situation, delaiDe: delaiDe, texteRelance: texteRelance, texteRelanceClient: texteRelanceClient,
     DELAI: DELAI, DELAI_PROCHE: DELAI_PROCHE, SEUIL_PROCHE: SEUIL_PROCHE
   };
